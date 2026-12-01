@@ -49,6 +49,13 @@ import {
   waitForTaskPage,
 } from '../../utils/agent-task-start';
 import {
+  AGENT_TASK_PAGE_CAPABILITY,
+  TaskPageRecord,
+  resolveTaskPage,
+  summarizeTaskPage,
+  taskPagesSchema,
+} from '../../utils/task-pages';
+import {
   AGENT_TASK_APPEND_CAPABILITY,
   planTaskAppend,
   taskAppendError,
@@ -268,6 +275,16 @@ export function startRemoteBackground() {
   // First delivery of each append ID whose save is still in flight.
   const appendsInFlight = new Map<string, Promise<TaskAppendResult>>();
   const taskStarts = new TaskStartLedger();
+  // Pages operated by agent-started tasks, per conversation (#55).
+  const taskPages = new TaskPageRecord();
+  let taskPageOwner: { taskId: string; binding: string; conversation: string } | undefined;
+  /** Records the tab the current agent-started task just operated, if it named a conversation. */
+  function noteTaskPage() {
+    const owner = taskPageOwner;
+    const tabId = currentGrant()?.id;
+    if (!owner || loop.taskId !== owner.taskId || tabId === undefined) return;
+    void taskPages.note(owner.binding, owner.conversation, tabId);
+  }
   let panelMutations: Promise<unknown> = Promise.resolve();
   /** Serialize a connection-changing transaction with the panel's consent mutations. */
   function mutate<T>(run: () => Promise<T>): Promise<T> {
@@ -868,6 +885,7 @@ export function startRemoteBackground() {
             endDiagnosticOperation(diagnosticOperation);
             step?.finish();
             preview.result(method, false, activity.hasUnresolvedErrors());
+            noteTaskPage();
             // Diagnostics carry bounded metadata, never screenshot Base64/page bodies.
             send({
               type: 'agent-event',
@@ -931,6 +949,8 @@ export function startRemoteBackground() {
       ),
     finish: async (text, status, taskId, notice, interruption) => {
       if (interruption) incidents?.trigger(detailedContext(), 'control-lost');
+      // The page as the task leaves it (e.g. after a final click navigated it).
+      noteTaskPage();
       state.agentActivity = undefined;
       idem.cancel();
       preview.finish(status === 'done' ? 'completed' : status === 'blocked' ? 'blocked' : 'error');
@@ -1150,6 +1170,8 @@ export function startRemoteBackground() {
 
   function revokeAgentStarts() {
     setAgentStartGrant(undefined);
+    taskPageOwner = undefined;
+    void taskPages.clear().catch(() => {});
     // Clear the durable grant immediately; a failed write is reported to the panel.
     const cleared = clearAgentStartGrant();
     void cleared.catch(() => {});
@@ -1289,6 +1311,7 @@ export function startRemoteBackground() {
         capabilities: [
           AGENT_TASK_START_CAPABILITY,
           AGENT_TASK_CURRENT_TAB_CAPABILITY,
+          AGENT_TASK_PAGE_CAPABILITY,
           AGENT_TASK_APPEND_CAPABILITY,
           'recovery-closed-shadow-v1',
           'recovery-child-frames-v1',
@@ -1608,6 +1631,7 @@ export function startRemoteBackground() {
         }
         const revision = agentStartRevision;
         const chatEpoch = chatRevision;
+        const binding = agentStartGrant!.binding;
         const check = () => {
           if (
             !agentStartGrantLive(agentStartGrant) ||
@@ -1648,6 +1672,34 @@ export function startRemoteBackground() {
               captureCurrentPage(id, windowId, tabId),
             );
           };
+          // A page an earlier task of this conversation operated (#55). Pinned
+          // exactly like the current tab, but found by its recorded tab and
+          // document instead of focus: never activated, reloaded or replaced.
+          // Like the current tab, no debugger control is taken during the start
+          // (the Agent attaches later via use-current-tab), so it cannot lose
+          // control the way a URL start can and lostStartCode() does not apply.
+          const startOnTaskPage = async (conversation: string, pageRef?: string) => {
+            const page = await taskPages.pick(binding, conversation, pageRef);
+            check();
+            if (!page) throw taskStartError('TASK_START_NO_TASK_PAGE');
+            const tab = await resolveTaskPage(page);
+            check();
+            const windowId = tab.windowId;
+            const result = await captureStartTab(tab, windowId, check, (tabId) =>
+              captureCurrentPage(id, windowId, tabId),
+            );
+            // The capture pinned whatever document it read; it must be the recorded one.
+            await resolveTaskPage(page);
+            check();
+            return result;
+          };
+          // Chrome, not the browser user, ended control of the new task tab (for
+          // example a target_closed detach the executor could not reattach, #53).
+          // Reporting TASK_START_REVOKED would tell the Agent the user refused.
+          const lostStartCode = () =>
+            ['target_closed', 'foreign_frame'].includes(lastControlEndReason() ?? '')
+              ? 'TASK_START_CONTROL_LOST'
+              : 'TASK_START_REVOKED';
           const startInNewTab = async (url: string) => {
             const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
             check();
@@ -1664,7 +1716,7 @@ export function startRemoteBackground() {
             });
             check();
             const control = currentControl();
-            if (!control || control.sessionId !== id) throw taskStartError('TASK_START_REVOKED');
+            if (!control || control.sessionId !== id) throw taskStartError(lostStartCode());
             return waitForTaskPage(
               control.tabId,
               control.windowId,
@@ -1672,7 +1724,7 @@ export function startRemoteBackground() {
                 check();
                 const owned = currentControl();
                 if (owned?.sessionId !== id || owned.tabId !== control.tabId)
-                  throw taskStartError('TASK_START_REVOKED');
+                  throw taskStartError(lostStartCode());
               },
               () => captureCurrentPage(id, control.windowId, control.tabId),
             );
@@ -1682,7 +1734,11 @@ export function startRemoteBackground() {
             // Never fall back from one target to the other: a refused current
             // tab is reported to the Agent, not replaced by a new tab.
             const { context, page } =
-              'target' in input ? await startOnCurrentTab() : await startInNewTab(input.url);
+              'url' in input
+                ? await startInNewTab(input.url)
+                : input.target === 'task-page'
+                  ? await startOnTaskPage(input.conversation, input.pageRef)
+                  : await startOnCurrentTab();
             check();
             const ts = Date.now();
             await appendChat({
@@ -1701,6 +1757,10 @@ export function startRemoteBackground() {
             setRecovery(undefined);
             state.error = '';
             agentStartedTask = id;
+            taskPageOwner =
+              input.conversation && binding
+                ? { taskId: id, binding, conversation: input.conversation }
+                : undefined;
             loop.start(
               id,
               { role: 'user', content: [{ type: 'text', text: input.prompt }] },
@@ -1736,6 +1796,32 @@ export function startRemoteBackground() {
               ? 'BAD_PARAMS'
               : (error as { code?: string }).code || 'TASK_START_CONFLICT',
           message: 'Browser task could not start',
+        });
+      }
+      return;
+    }
+    if (m.method === 'task.pages') {
+      try {
+        const input = taskPagesSchema.parse(m.params);
+        if (!agentStartReady) throw taskStartError('TASK_START_UNSUPPORTED');
+        if (!agentStartGrantLive(agentStartGrant)) {
+          checkAgentStartExpiry();
+          throw taskStartError('TASK_START_DISABLED');
+        }
+        const revision = agentStartRevision;
+        const list = await taskPages.list(agentStartGrant!.binding, input.conversation);
+        const pages = await Promise.all(list.map(summarizeTaskPage));
+        if (revision !== agentStartRevision || !agentStartGrantLive(agentStartGrant))
+          throw taskStartError('TASK_START_REVOKED');
+        reply({ type: 'resp', result: { pages } });
+      } catch (error) {
+        reply({
+          type: 'error',
+          code:
+            error instanceof z.ZodError
+              ? 'BAD_PARAMS'
+              : (error as { code?: string }).code || 'TASK_PAGES_FAILED',
+          message: 'Recent task pages unavailable',
         });
       }
       return;
@@ -1954,6 +2040,9 @@ export function startRemoteBackground() {
       config.enabled ? agentStartBinding(config.relayUrl, state.keyId) : '',
     ).catch(() => undefined);
     if (restored) setAgentStartGrant(restored);
+    // Without a live grant (e.g. it expired while the worker slept) the task
+    // pages recorded under it must not outlive it.
+    else await taskPages.clear().catch(() => {});
     mark('config-applied');
     const savedWorkspaceUrl = (await chrome.storage.local.get([WORKSPACE_URL_KEY]))[
       WORKSPACE_URL_KEY

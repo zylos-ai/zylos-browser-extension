@@ -5,6 +5,20 @@ with `recovery-judgment-v1`; older peers retain terminal control-loss behavior.
 
 ## State transitions
 
+A task tab that `createTask` just opened (agent URL start, or `open` without a
+task tab) has had no browser operation yet. Until the first operation, or at most
+10 seconds, a parent `target_closed` detach or a foreign-frame attach refusal that
+no task turn can judge (an agent start still waiting for its first page) does not
+release control: the extension reattaches by itself up to three times (150 ms,
+500 ms, 1 s apart). It removes nothing and replays nothing. When a task turn can
+judge recovery, the ordinary lease below applies instead. Exhaustion releases
+control with the task tab kept and cause `target_closed` (or `foreign_frame`).
+
+A detach that arrives after attach but before the tab is granted (Chrome closes
+the session while the extension is still enabling domains) is treated as a detach
+of the granted tab: it opens a recovery lease or a start reattach rather than a
+`target_refresh_failed` release.
+
 An active task receiving a matching parent `target_closed` may retain its task
 scope in memory while browser actions are suspended. This is not proof that
 the cause was nonhuman: the cause is explicitly unknown. The plugin offers an

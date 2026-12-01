@@ -11,6 +11,18 @@
   code the owner made available to it. Password fields always stay user-only.
   Entered codes are redacted from detailed diagnostics and each entry is listed
   in the local site access history (origin only).
+- Resume the previous task's page (#55). Agent tasks started for a conversation
+  remember the few tabs they operated (tab, document, URL, title), newest first.
+  A later "continue" can resume the last operated page, or a page the user
+  names, after the user has switched to another tab: same document, unsaved
+  form input kept, no reload, no new tab or tab group, and the user's current
+  tab is left alone. A closed, reloaded or navigated page, a restricted page or
+  a site-rule denial is refused with a specific reason so the Agent asks the
+  user. Negotiated as `agent-task-page-v1` (`task.pages`, `task.start` with
+  `target: "task-page"`); needs a matching zylos-browser-remote release. The
+  record lives only in session storage and is cleared when "Allow Agent to
+  start tasks" is turned off or expires, including expiry while the worker
+  was asleep.
 
 ### Changed
 
@@ -23,6 +35,18 @@
   card, PIN and similar words only exclude the generic "code" rule. Image
   captcha fields are not treated as OTP; SMS/phone captcha fields (短信验证码,
   smsCaptcha) are.
+
+### Fixed
+
+- Agent URL starts no longer fail with `TASK_START_REVOKED` when Chrome closes
+  the new task tab's debugger session right after attaching (`target_closed`,
+  for example when another extension embeds its iframe as the page loads, #53).
+  Before the first browser operation the extension keeps control and the tab
+  and reattaches up to three times. If that still fails, the start reports
+  `TASK_START_CONTROL_LOST` instead of a browser-user refusal.
+- A detach that lands while a new tab is still being attached (for example
+  right after `open` created the task tab) now gets the same recovery as the
+  current tab instead of ending the task with `target_refresh_failed`.
 
 ## [0.19.0] - 2026-11-27
 

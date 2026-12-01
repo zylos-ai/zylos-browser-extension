@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -100,14 +101,22 @@ async function launch(name) {
       pending.set(id, { resolve, reject, timer });
       socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
-  const worker = await eventually(async () =>
-    (await cdp('Target.getTargets')).targetInfos.find(
+  // Chrome for Testing on Linux also runs component extensions with a
+  // background.js worker; an unpacked extension without a manifest key has an
+  // ID derived from its absolute path, so match that one when it is present.
+  const pathId = [...createHash('sha256').update(path.resolve(extension)).digest('hex')]
+    .slice(0, 32)
+    .map((c) => String.fromCharCode(97 + parseInt(c, 16)))
+    .join('');
+  const worker = await eventually(async () => {
+    const workers = (await cdp('Target.getTargets')).targetInfos.filter(
       (t) =>
         t.type === 'service_worker' &&
         t.url.startsWith('chrome-extension://') &&
         t.url.endsWith('/background.js'),
-    ),
-  );
+    );
+    return workers.find((t) => new URL(t.url).host === pathId) ?? workers[0];
+  });
   const { targetId } = await cdp('Target.createTarget', {
     url: `chrome-extension://${new URL(worker.url).host}/sidepanel.html`,
   });
@@ -150,9 +159,14 @@ async function close(client) {
 }
 try {
   site = http.createServer((req, res) => {
+    // A slow subresource keeps the tab loading after the document is parsed.
+    if (req.url.startsWith('/slow.png')) {
+      setTimeout(() => res.end(), 2500);
+      return;
+    }
     res.setHeader('Content-Type', 'text/html');
     res.end(
-      `<!doctype html><title>Foreign frame page</title><h1>Foreign frame page</h1><button id="action" onclick="this.dataset.count=String(Number(this.dataset.count)+1)" data-count="0">Count action</button><button id="summon" onclick="postMessage('foreign-ui-inject','*')">Summon foreign UI</button>`,
+      `<!doctype html><title>Foreign frame page</title><h1>Foreign frame page</h1><button id="action" onclick="this.dataset.count=String(Number(this.dataset.count)+1)" data-count="0">Count action</button><button id="summon" onclick="postMessage('foreign-ui-inject','*')">Summon foreign UI</button>${req.url.includes('slow') ? '<img src="/slow.png" alt="">' : ''}`,
     );
   });
   await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
@@ -289,6 +303,63 @@ try {
         await removeAndOperate(r, lazy);
       },
     );
+  // 3. An agent URL start whose new tab gets the foreign UI while it is still
+  // loading, after the debugger attached (#53): the extension reattaches within its
+  // start window instead of failing the start with TASK_START_REVOKED, and the
+  // task can operate the page.
+  if (!globalThis.process.env.FOREIGN_EXTENSION_DIR)
+    for (const delay of [0, 300])
+      await scenario(
+        `an agent URL start survives a transient foreign frame (${delay} ms)`,
+        async () => {
+          await client.ask({ type: 'remote-agent-start-set-enabled', enabled: true });
+          const endpoint = Object.keys(
+            (
+              await (
+                await fetch(`http://127.0.0.1:${relay.agent.server.address().port}/status`)
+              ).json()
+            ).extensions,
+          )[0];
+          const prompt = `Agent start with a transient foreign frame ${delay}`;
+          // A just-stopped task can still be finishing: TASK_START_CONFLICT opens nothing.
+          const response = await eventually(async () => {
+            const result = await (
+              await fetch(`http://127.0.0.1:${relay.agent.server.address().port}/task/start`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  endpoint,
+                  requestId: crypto.randomUUID(),
+                  prompt,
+                  url: `http://127.0.0.1:${site.address().port}/?slow&transient=${delay}`,
+                }),
+              })
+            ).json();
+            return result.code === 'TASK_START_CONFLICT' ? undefined : result;
+          });
+          console.log('task start:', show(response));
+          assert.equal(response.ok, true, show(response));
+          let r = await eventually(() => messages.find((message) => message.text === prompt));
+          const tab = {
+            id: await client.evaluate(
+              `chrome.tabs.query({}).then(ts=>ts.find(t=>(t.url||t.pendingUrl||'').includes('transient=${delay}')).id)`,
+            ),
+          };
+          await eventually(async () => (await frames(tab)) === 0);
+          await sleep(300);
+          r = await act(r, [
+            {
+              method: 'use-current-tab',
+              params: { contextId: r.request.context.pages[0].contextId },
+            },
+          ]);
+          assert.equal(r.request?.execution?.mode, 'operating', show(r.request?.execution));
+          r = await act(r, [{ method: 'click', params: { ref: ref(r, 'Count action') } }]);
+          assert.equal(await count(tab), '1');
+          await client.ask({ type: 'remote-stop' });
+          await eventually(async () => !(await client.state()).loopActive);
+        },
+      );
   assert.deepEqual(failures, []);
 } finally {
   for (const client of clients) await close(client);
