@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-01
+
+Requires Chrome 140 or later. Pairs with zylos-browser-remote 0.14.0: resuming
+the previous task page (`agent-task-page-v1`) needs both sides, and the relay
+reports `TASK_START_CONTROL_LOST` as a definite "did not start". Older relays
+keep working without task-page starts. Manual installs from the GitHub zip keep
+the fixed extension ID `fedaknpgpclnololpbanedpbhlfdbhlp`.
+
 ### Added
 
 - Owner-allowed one-time codes (#54). When adding an "Allow actions" site rule,
