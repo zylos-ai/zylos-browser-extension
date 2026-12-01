@@ -4,8 +4,9 @@
 function domAction(action, option, policy) {
   // Inputs without autocomplete=one-time-code can still be one-time-code fields.
   // Conservative: explicit OTP keywords, or a generic "code" with a numeric
-  // 4-8 character constraint. Captchas are never OTP. Promo, postal, invite,
-  // PIN and similar codes only stop the generic "code" rule.
+  // 4-8 character constraint. Image captchas are not OTP, but SMS/phone
+  // "captcha" fields are. Promo, postal, invite, PIN and similar codes only
+  // stop the generic "code" rule.
   const otpLike = () => {
     if (this.tagName !== 'INPUT') return false;
     const type = (this.getAttribute('type') || 'text').toLowerCase();
@@ -16,9 +17,10 @@ function domAction(action, option, policy) {
       .slice(0, 2048)
       .replace(/([a-z])([A-Z])/g, '$1 $2')
       .toLowerCase();
-    if (!hints.trim() || /captcha/.test(hints)) return false;
+    if (!hints.trim()) return false;
+    if (/captcha/.test(hints) && !/sms|mobile|phone|短信|手机/.test(hints)) return false;
     if (
-      /(^|[^a-z])(otp|totp|hotp|2fa|mfa)([^a-z]|$)|one[-_ ]?time|passcode|(verification|verify|auth|authentication|sms|login|2[-_ ]?step|two[-_ ]?factor)[-_ ]?code|验证码|校验码|动态码|动态密码/.test(
+      /(^|[^a-z])(otp|totp|hotp|2fa|mfa)([^a-z]|$)|one[-_ ]?time|passcode|(verification|verify|auth|authentication|sms|login|2[-_ ]?step|two[-_ ]?factor)[-_ ]?code|(sms|mobile|phone)[-_ ]?captcha|验证码|校验码|动态码|动态密码/.test(
         hints,
       )
     )

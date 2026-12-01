@@ -178,6 +178,10 @@ describe('injected OTP enforcement', () => {
     '<input name="otp" placeholder="Code sent for your gift card">',
     '<input name="sms_code" aria-label="Country SMS code">',
     '<input name="confirmation_code" inputmode="numeric" maxlength="6">',
+    '<input id="smsCaptcha">',
+    '<input name="captcha" placeholder="短信验证码">',
+    '<input name="sms_captcha">',
+    '<input id="mobileCaptcha" placeholder="手机验证码">',
   ])('treats plain OTP-like input %s as a one-time-code field', (html) => {
     const field = input(html);
     expect(domAction.call(field, 'sensitive')).toBe(true);

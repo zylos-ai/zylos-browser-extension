@@ -20,8 +20,9 @@
   them unless the owner allowed OTP entry for the site, and their values are
   redacted in page observations. Previously only the Agent instructions stopped
   this (#54). Explicit OTP keywords decide on their own; promo, postal, invite,
-  card, PIN and similar words only exclude the generic "code" rule. Captcha
-  fields are never treated as OTP.
+  card, PIN and similar words only exclude the generic "code" rule. Image
+  captcha fields are not treated as OTP; SMS/phone captcha fields (短信验证码,
+  smsCaptcha) are.
 
 ## [0.19.0] - 2026-11-27
 

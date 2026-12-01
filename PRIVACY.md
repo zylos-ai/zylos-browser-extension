@@ -79,8 +79,8 @@ stored. The access history records an `otp-fill` entry with the origin only.
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and
-similar words only exclude the generic "code" rule; captcha fields are never
-OTP fields. This detection is heuristic.
+similar words only exclude the generic "code" rule; image captcha fields are
+not OTP fields, but SMS/phone captcha fields are. This detection is heuristic.
 
 The extension keeps at most 200 permission/access records for seven days in
 local extension storage. They contain the exact origin (scheme, host and port),
