@@ -11,7 +11,19 @@ function inject() {
   host.attachShadow({ mode: 'open' }).appendChild(frame);
   document.documentElement.appendChild(host);
 }
-if (new URL(location.href).searchParams.has('eager')) inject();
+const params = new URL(location.href).searchParams;
+if (params.has('eager')) inject();
+// `?transient=<delay>` embeds the frame shortly after load and removes it a second
+// later, like a password manager's inline menu (#53). Chrome closes an attached
+// debugger session (target_closed) and refuses attaches while it is present.
+if (params.has('transient'))
+  setTimeout(
+    () => {
+      inject();
+      setTimeout(() => document.querySelector('[data-foreign-ui]')?.remove(), 1000);
+    },
+    Number(params.get('transient')) || 0,
+  );
 addEventListener('message', (event) => {
   if (event.source === window && event.data === 'foreign-ui-inject') inject();
 });

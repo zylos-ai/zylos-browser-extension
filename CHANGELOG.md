@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Agent URL starts no longer fail with `TASK_START_REVOKED` when Chrome closes
+  the new task tab's debugger session right after attaching (`target_closed`,
+  for example when another extension embeds its iframe as the page loads, #53).
+  Before the first browser operation the extension keeps control and the tab
+  and reattaches up to three times. If that still fails, the start reports
+  `TASK_START_CONTROL_LOST` instead of a browser-user refusal.
+- A detach that lands while a new tab is still being attached (for example
+  right after `open` created the task tab) now gets the same recovery as the
+  current tab instead of ending the task with `target_refresh_failed`.
+
 ## [0.19.0] - 2026-11-27
 
 Requires Chrome 140 or later. Pairs with zylos-browser-remote 0.13.0: starting

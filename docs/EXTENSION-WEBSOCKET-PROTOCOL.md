@@ -69,6 +69,12 @@ Agent 随后用 `use-current-tab` 和首轮的 `contextId` 接管，执行前再
 `TASK_START_PAGE_CHANGED`（启动过程中关闭、导航、刷新或移到其他窗口）。成功返回
 `{requestId,taskId,status:"started"|"existing"}`。
 
+URL 启动在等待首个页面期间，若 Chrome 关闭了新任务标签页的调试连接（`target_closed`，常见于
+其他扩展在页面加载时嵌入自己的 iframe），插件保留控制和标签页，最多自动重新连接三次。
+仍失败时返回 `TASK_START_CONTROL_LOST`（控制被 Chrome 中断，非用户拒绝，标签页保留），
+不再返回表示浏览器用户拒绝的 `TASK_START_REVOKED`。Chrome 调试提示栏的「取消」、
+停止、关闭标签页和权限变更仍返回 `TASK_START_REVOKED`。
+
 ### 临时断线恢复：`task-resume-v1`
 
 双方声明此能力后，仅在同一个插件 background 实例和同一个 Remote 进程仍存活时恢复。
