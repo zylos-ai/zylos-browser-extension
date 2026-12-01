@@ -99,12 +99,20 @@ export async function captureStartTab<
 export const AGENT_TASK_START_CAPABILITY = 'agent-task-start-v1';
 /** The Agent may start on the user's current tab (`target: 'current-tab'`). */
 export const AGENT_TASK_CURRENT_TAB_CAPABILITY = 'agent-task-current-tab-v1';
+/**
+ * Recent task pages (#55): starts may name the Agent conversation (an opaque
+ * relay-chosen key) so the pages they operate can be resumed later with
+ * `target: 'task-page'`. See task-pages.ts.
+ */
+export const AGENT_TASK_PAGE_CAPABILITY = 'agent-task-page-v1';
+export const conversationSchema = z.string().regex(/^[0-9a-f]{32,64}$/);
 const startBase = {
   requestId: z.string().regex(BROWSER_ID_RE),
   prompt: z
     .string()
     .max(8000)
     .refine((value) => !!value.trim()),
+  conversation: conversationSchema.optional(),
 };
 const urlStartSchema = z
   .object({
@@ -125,7 +133,21 @@ const urlStartSchema = z
   })
   .strict();
 const currentTabStartSchema = z.object({ ...startBase, target: z.literal('current-tab') }).strict();
-export const taskStartSchema = z.union([urlStartSchema, currentTabStartSchema]);
+// Resume a page an earlier task of this conversation operated: an exact
+// pageRef from task.pages, or else the most recently operated page.
+const taskPageStartSchema = z
+  .object({
+    ...startBase,
+    target: z.literal('task-page'),
+    conversation: conversationSchema,
+    pageRef: z.string().uuid().optional(),
+  })
+  .strict();
+export const taskStartSchema = z.union([
+  urlStartSchema,
+  currentTabStartSchema,
+  taskPageStartSchema,
+]);
 export type TaskStart = z.infer<typeof taskStartSchema>;
 export type TaskStartResult = { requestId: string; taskId: string; status: 'started' | 'existing' };
 export function taskStartError(code: string) {
@@ -137,9 +159,8 @@ export function taskStartError(code: string) {
 export class TaskStartLedger {
   private entries = new Map<string, { signature: string; result: Promise<TaskStartResult> }>();
   run(input: TaskStart, work: () => Promise<TaskStartResult>): Promise<TaskStartResult> {
-    const signature = JSON.stringify(
-      'url' in input ? [input.prompt, input.url] : [input.prompt, { target: input.target }],
-    );
+    const { requestId: _requestId, ...payload } = input;
+    const signature = JSON.stringify(Object.entries(payload).sort(([a], [b]) => (a < b ? -1 : 1)));
     const previous = this.entries.get(input.requestId);
     if (previous) {
       if (previous.signature !== signature)

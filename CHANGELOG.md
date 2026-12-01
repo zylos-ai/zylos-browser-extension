@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- Resume the previous task's page (#55). Agent tasks started for a conversation
+  remember the few tabs they operated (tab, document, URL, title), newest first.
+  A later "continue" can resume the last operated page, or a page the user
+  names, after the user has switched to another tab: same document, unsaved
+  form input kept, no reload, no new tab or tab group, and the user's current
+  tab is left alone. A closed, reloaded or navigated page, a restricted page or
+  a site-rule denial is refused with a specific reason so the Agent asks the
+  user. Negotiated as `agent-task-page-v1` (`task.pages`, `task.start` with
+  `target: "task-page"`); needs a matching zylos-browser-remote release. The
+  record lives only in session storage and is cleared when "Allow Agent to
+  start tasks" is turned off or expires, including expiry while the worker
+  was asleep.
+
 ### Fixed
 
 - Agent URL starts no longer fail with `TASK_START_REVOKED` when Chrome closes
