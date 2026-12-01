@@ -203,10 +203,6 @@ function retryTaskStartAttach(session: Scope, cause: 'target_closed' | 'foreign_
       },
       (error) => {
         if (control !== session || recovery) return;
-        if ((error as { code?: string }).code === 'FOREIGN_FRAME_PRESENT') {
-          if (retryTaskStartAttach(session, 'foreign_frame')) return;
-          detachReason = 'foreign_frame';
-        }
         void release(true, false, 'target_refresh_failed').catch(() => {});
       },
     );
@@ -918,6 +914,9 @@ function syncTarget() {
         retryTaskStartAttach(session, 'foreign_frame')
       )
         return;
+      // Whichever caller releases (retry timer or refreshTaskTarget) reports the
+      // refusal as the cause, as lostWhileAttaching does for target_closed.
+      if (control === session) detachReason = 'foreign_frame';
       throw error;
     }
     const pending: NonNullable<typeof attaching> = { tabId: tab.id };

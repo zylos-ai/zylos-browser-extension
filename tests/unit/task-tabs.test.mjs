@@ -835,6 +835,72 @@ test('task start: a transient foreign-frame refusal is retried without a task tu
   await s.executor.release(false);
 });
 
+test('task start: a refusal that outlasts the retries reports foreign_frame even via a page update', async () => {
+  const s = await fixture();
+  let refusals = 0;
+  let task;
+  chrome.debugger.attach = async () => {
+    // After the third refusal the page finishes loading before the last timed
+    // retry, so the final attach comes from refreshTaskTarget.
+    if (++refusals === 3)
+      setTimeout(() => {
+        const tab = s.tabs.get(task.tabId);
+        tab.status = 'complete';
+        chrome.tabs.onUpdated.emit(tab.id, { status: 'complete' }, { ...tab });
+      }, 0);
+    throw new Error('Cannot access a chrome-extension:// URL of different extension');
+  };
+  await s.start();
+  task = s.executor.currentControl();
+  assert.ok(task);
+  await waitFor(() => !s.executor.currentControl(), 5000);
+  assert.equal(refusals, 4, 'the first attach, two timed retries, then the page-update attach');
+  assert.equal(s.executor.lastControlEndReason(), 'foreign_frame');
+  assert.ok(s.tabs.has(task.tabId), 'involuntary loss hands the task tab back');
+});
+
+test('task start: Chrome Cancel before the grant ends control without another attach', async () => {
+  const s = await fixture();
+  const send = chrome.debugger.sendCommand;
+  let canceled = false;
+  chrome.debugger.sendCommand = async (target, name, params) => {
+    if (name === 'Page.enable' && !target.sessionId && !canceled) {
+      canceled = true;
+      s.attached.delete(target.tabId);
+      chrome.debugger.onDetach.emit({ tabId: target.tabId }, 'canceled_by_user');
+      throw new Error('Debugger is not attached to the tab with id: ' + target.tabId);
+    }
+    return send(target, name, params);
+  };
+  const create = chrome.tabs.create;
+  // An agent URL start: the new tab has no committed URL yet, so the first
+  // attach comes from the page update (refreshTaskTarget), inside the start window.
+  chrome.tabs.create = async (props) => {
+    const tab = await create({ ...props, url: '', pendingUrl: props.url, status: 'loading' });
+    s.tabs.get(tab.id).url = '';
+    return tab;
+  };
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.equal(s.executor.currentGrant(), null);
+  const tab = s.tabs.get(task.tabId);
+  Object.assign(tab, {
+    url: 'https://example.com/task',
+    pendingUrl: undefined,
+    status: 'complete',
+  });
+  chrome.tabs.onUpdated.emit(tab.id, { status: 'complete' }, { ...tab });
+  await waitFor(() => !s.executor.currentControl());
+  assert.ok(canceled);
+  assert.equal(s.executor.lastControlEndReason(), 'canceled_by_user');
+  assert.ok(s.tabs.has(task.tabId), 'Cancel hands the task tab back');
+  const attaches = () => s.calls.filter((c) => c.method === 'Page.enable' && !c.sessionId).length;
+  const before = attaches();
+  await settle(1_200); // Longer than every start reattach delay.
+  assert.equal(attaches(), before, 'Cancel is never followed by a silent reattach');
+  assert.equal(s.attached.size, 0);
+});
+
 test('task start: bounded reattach; exhaustion reports target_closed and keeps the tab', async () => {
   const s = await fixture();
   detachDuringAttach(s, 'Emulation.setFocusEmulationEnabled', Infinity);
