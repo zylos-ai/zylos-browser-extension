@@ -1674,6 +1674,9 @@ export function startRemoteBackground() {
           // A page an earlier task of this conversation operated (#55). Pinned
           // exactly like the current tab, but found by its recorded tab and
           // document instead of focus: never activated, reloaded or replaced.
+          // Like the current tab, no debugger control is taken during the start
+          // (the Agent attaches later via use-current-tab), so it cannot lose
+          // control the way a URL start can and lostStartCode() does not apply.
           const startOnTaskPage = async (conversation: string, pageRef?: string) => {
             const page = await taskPages.pick(binding, conversation, pageRef);
             check();
@@ -1689,6 +1692,13 @@ export function startRemoteBackground() {
             check();
             return result;
           };
+          // Chrome, not the browser user, ended control of the new task tab (for
+          // example a target_closed detach the executor could not reattach, #53).
+          // Reporting TASK_START_REVOKED would tell the Agent the user refused.
+          const lostStartCode = () =>
+            ['target_closed', 'foreign_frame'].includes(lastControlEndReason() ?? '')
+              ? 'TASK_START_CONTROL_LOST'
+              : 'TASK_START_REVOKED';
           const startInNewTab = async (url: string) => {
             const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
             check();
@@ -1705,7 +1715,7 @@ export function startRemoteBackground() {
             });
             check();
             const control = currentControl();
-            if (!control || control.sessionId !== id) throw taskStartError('TASK_START_REVOKED');
+            if (!control || control.sessionId !== id) throw taskStartError(lostStartCode());
             return waitForTaskPage(
               control.tabId,
               control.windowId,
@@ -1713,7 +1723,7 @@ export function startRemoteBackground() {
                 check();
                 const owned = currentControl();
                 if (owned?.sessionId !== id || owned.tabId !== control.tabId)
-                  throw taskStartError('TASK_START_REVOKED');
+                  throw taskStartError(lostStartCode());
               },
               () => captureCurrentPage(id, control.windowId, control.tabId),
             );
