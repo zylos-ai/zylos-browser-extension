@@ -193,6 +193,8 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       mode: z.enum(['denied', 'read-only', 'interactive']),
       matchType: z.enum(['origin', 'domain', 'domain-regex']).optional(),
       durationMinutes: siteDurationSchema,
+      // Owner-only: let the Agent fill one-time-code fields on this site (#54).
+      allowOtp: z.boolean().optional(),
     })
     .strict(),
   z.object({ type: z.literal('remote-site-access-revoke'), id: z.string().uuid() }).strict(),

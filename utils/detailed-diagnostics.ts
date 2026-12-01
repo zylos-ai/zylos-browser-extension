@@ -71,7 +71,7 @@ export function redactDetail(text: string, secrets: string[] = []) {
   return text
     .replace(/\bBearer\s+[^\s"'<>]+/gi, 'Bearer [REDACTED]')
     .replace(
-      /((?:["']?)(?:password|api[_-]?key|access[_-]?token|secret|authorization|cookie)["']?\s*[=:]\s*["']?)[^\s,"';]+/gi,
+      /((?:["']?)(?:password|api[_-]?key|access[_-]?token|secret|authorization|cookie|otp|one[_-]?time[_-]?code|verification[_-]?code|passcode)["']?\s*[=:]\s*["']?)[^\s,"';]+/gi,
       '$1[REDACTED]',
     )
     .replace(/https?:\/\/[^\s"'<>]+/gi, (value) => {

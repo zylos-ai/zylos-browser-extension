@@ -298,3 +298,48 @@ it('disables default-rule controls while a mutation is pending', async () => {
     true,
   );
 });
+
+it('offers owner OTP delegation only for expiring interactive rules and shows it on the rule', async () => {
+  await render();
+  await setValue('#site-access-origin', 'https://accounts.example');
+  expect(container.querySelector('#site-access-allow-otp')).toBeNull();
+  await setValue('#site-access-mode', 'interactive');
+  const box = container.querySelector<HTMLInputElement>('#site-access-allow-otp')!;
+  expect(box.checked).toBe(false);
+  expect(container.textContent).toContain('siteAccessAllowOtpHint');
+  await setValue('#site-access-duration', 'permanent');
+  await act(async () => box.click());
+  const durations = [...container.querySelectorAll('#site-access-duration option')].map(
+    (option) => (option as HTMLOptionElement).value,
+  );
+  expect(durations).toEqual(['1', '7', '30']);
+  expect(container.querySelector<HTMLSelectElement>('#site-access-duration')!.value).toBe('30');
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-access-grant',
+    origin: 'https://accounts.example',
+    matchType: 'origin',
+    mode: 'interactive',
+    durationMinutes: 43200,
+    allowOtp: true,
+  });
+  change.mockClear();
+  // Switching away from interactive never sends a stale OTP flag.
+  await setValue('#site-access-mode', 'read-only');
+  await submit();
+  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowOtp');
+  state.siteAccess!.grants = [
+    {
+      id: 'otp',
+      origin: 'https://accounts.example',
+      mode: 'interactive',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 86400_000,
+      allowOtp: true,
+    },
+  ];
+  await render();
+  expect(container.querySelector('.site-access-grant')!.textContent).toContain(
+    'siteAccessOtpAllowed',
+  );
+});

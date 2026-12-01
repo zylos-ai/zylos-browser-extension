@@ -4,6 +4,13 @@
 
 ### Added
 
+- Owner-allowed one-time codes (#54). When adding an "Allow actions" site rule,
+  the owner can tick "Let the Agent enter one-time codes (OTP) on this site". It
+  is off by default, only available on expiring rules, and only the extension
+  panel can turn it on. The Agent may then fill OTP fields on that site with a
+  code the owner made available to it. Password fields always stay user-only.
+  Entered codes are redacted from detailed diagnostics and each entry is listed
+  in the local site access history (origin only).
 - Resume the previous task's page (#55). Agent tasks started for a conversation
   remember the few tabs they operated (tab, document, URL, title), newest first.
   A later "continue" can resume the last operated page, or a page the user
@@ -16,6 +23,18 @@
   record lives only in session storage and is cleared when "Allow Agent to
   start tasks" is turned off or expires, including expiry while the worker
   was asleep.
+
+### Changed
+
+- Plain text inputs that clearly ask for a verification code (OTP/2FA/MFA,
+  "verification code", 验证码, or a numeric 4-8 character "code" field) are now
+  protected like `autocomplete="one-time-code"` fields: the Agent cannot fill
+  them unless the owner allowed OTP entry for the site, and their values are
+  redacted in page observations. Previously only the Agent instructions stopped
+  this (#54). Explicit OTP keywords decide on their own; promo, postal, invite,
+  card, PIN and similar words only exclude the generic "code" rule. Image
+  captcha fields are not treated as OTP; SMS/phone captcha fields (短信验证码,
+  smsCaptcha) are.
 
 ### Fixed
 

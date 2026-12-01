@@ -372,6 +372,51 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).grants[0].expiresAt).toBeLessThan(Date.now());
   });
 
+  it('accepts owner OTP delegation only from the panel and only on expiring interactive rules', async () => {
+    const ws = await bootConnected();
+    const grant = await ask({
+      type: 'remote-site-access-grant',
+      origin: 'https://example.com',
+      mode: 'interactive',
+      durationMinutes: 1440,
+      allowOtp: true,
+    });
+    expect(grant.ok).toBe(true);
+    expect((grant.value!.siteAccess as any).grants).toMatchObject([
+      { origin: 'https://example.com', mode: 'interactive', allowOtp: true },
+    ]);
+    for (const invalid of [
+      { mode: 'interactive', durationMinutes: null },
+      { mode: 'read-only', durationMinutes: 1440 },
+    ]) {
+      const rejected = await ask({
+        type: 'remote-site-access-grant',
+        origin: 'https://other.example',
+        allowOtp: true,
+        ...invalid,
+      });
+      expect(rejected.ok).toBe(false);
+    }
+    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
+    ws.receive({
+      type: 'req',
+      id: 971,
+      method: 'remote-site-access-grant',
+      params: {
+        origin: 'https://other.example',
+        mode: 'interactive',
+        durationMinutes: 60,
+        allowOtp: true,
+      },
+    });
+    await flush();
+    expect(ws.frames.findLast((frame) => frame.id === 971)).toMatchObject({
+      type: 'error',
+      code: 'UNKNOWN_METHOD',
+    });
+    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
+  });
+
   it('revokes site permissions before a recipient change and retains them for unchanged settings', async () => {
     await bootConnected();
     await ask({

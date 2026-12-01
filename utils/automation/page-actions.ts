@@ -2,7 +2,13 @@ import type { Command } from '../commands';
 import type { Point } from './types';
 import { assertInputFrames, collectFrames, frameAllowed, type Frame, type Send } from './frames';
 import { assertPointPermissions } from './point-permissions';
-import { assertSiteAction, recordSiteAccess, siteAccessRevision } from '../site-access';
+import {
+  assertSiteAction,
+  recordSiteAccess,
+  siteAccessRevision,
+  siteOtpAllowed,
+} from '../site-access';
+import { rememberOtpSecret } from '../otp-secrets';
 import domAction from './injected/dom-action.js?raw';
 import pageQuery from './injected/page-query.js?raw';
 import pageReadiness from './injected/page-readiness.js?raw';
@@ -128,7 +134,7 @@ export class PageActions {
     // Native text follows page focus, which can move away from the target ref.
     await this.assertFocusedInput(command.op);
     // Commit deliberately does not focus again after a recovery checkpoint.
-    await this.call(
+    const committed = await this.call(
       element,
       'commit-input',
       expectedState === undefined
@@ -138,6 +144,13 @@ export class PageActions {
     this.io.beforeInput?.();
     await this.assertCurrentFrameAction(element.frame, command.op);
     await this.assertFocusedInput(command.op);
+    if (committed?.otp === true) {
+      // Owner-allowed one-time code (#54): redact it from diagnostics and keep
+      // an origin-only audit record. The value itself is never stored.
+      rememberOtpSecret(command.text);
+      if (element.frame.url)
+        void recordSiteAccess(element.frame.url, 'otp-fill', true).catch(() => {});
+    }
     await this.io.send('Input.insertText', { text: command.text });
     return { done: true };
   }
@@ -173,7 +186,12 @@ export class PageActions {
       {
         objectId: element.objectId,
         functionDeclaration: domAction,
-        arguments: [{ value: action }, { value: option }],
+        arguments: [
+          { value: action },
+          { value: option },
+          // Evaluated per call for the element's own frame from owner-only rules.
+          { value: { otp: siteOtpAllowed(element.frame.url) } },
+        ],
         returnByValue: true,
       },
       element.frame.sessionId,
