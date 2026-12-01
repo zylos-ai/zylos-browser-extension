@@ -1292,6 +1292,50 @@ describe('decision transport background', () => {
     expect('agentStartGrant' in storage).toBe(false);
     expect(await requestStart(ws)).toMatchObject({ code: 'TASK_START_DISABLED' });
   });
+  it('forgets task pages recorded under a grant that expired while the worker slept', async () => {
+    let session: Record<string, unknown> = {
+      recentTaskPages: {
+        [`${BINDING}\n${CONVERSATION}`]: [
+          {
+            pageRef: '33333333-3333-4333-8333-000000000001',
+            tabId: 10,
+            windowId: 1,
+            documentId: 'doc-a',
+            url: 'https://forms.example/apply',
+            title: 'Application form',
+            operatedAt: Date.now() - DAY,
+          },
+        ],
+      },
+    };
+    chrome.storage.session.get = vi.fn(async (key: string) =>
+      key in session ? { [key]: session[key] } : {},
+    ) as any;
+    chrome.storage.session.set = vi.fn(async (items: Record<string, unknown>) => {
+      session = { ...session, ...JSON.parse(JSON.stringify(items)) };
+    }) as any;
+    storage.agentStartGrant = {
+      binding: BINDING,
+      grantedAt: Date.now() - 8 * DAY,
+      expiresAt: Date.now() - DAY,
+    };
+    const ws = await bootConnected(false, false, true, false, false, false, true);
+    expect((await state()).agentStartEnabled).toBe(false);
+    chrome.tabs.get = vi.fn(async (id: number) => {
+      if (!taskTabs[id]) throw new Error(`No tab with id: ${id}`);
+      return { ...taskTabs[id] };
+    }) as any;
+    chrome.webNavigation = {
+      getFrame: vi.fn(async ({ tabId }: { tabId: number }) =>
+        taskDocuments[tabId]
+          ? { documentId: taskDocuments[tabId], url: taskTabs[tabId]?.url }
+          : null,
+      ),
+    } as any;
+    expect((await ask({ type: 'remote-agent-start-set-enabled', enabled: true })).ok).toBe(true);
+    expect((await listPages(ws)).result.pages).toEqual([]);
+    expect(session.recentTaskPages).toEqual({});
+  });
   it('does not restore a grant while the connection is switched off', async () => {
     storage.remoteConfig = { ...(storage.remoteConfig as object), enabled: false };
     storage.agentStartGrant = { binding: BINDING, grantedAt: Date.now(), expiresAt: null };

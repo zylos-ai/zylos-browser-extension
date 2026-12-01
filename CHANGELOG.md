@@ -14,7 +14,8 @@
   user. Negotiated as `agent-task-page-v1` (`task.pages`, `task.start` with
   `target: "task-page"`); needs a matching zylos-browser-remote release. The
   record lives only in session storage and is cleared when "Allow Agent to
-  start tasks" is turned off.
+  start tasks" is turned off or expires, including expiry while the worker
+  was asleep.
 
 ## [0.19.0] - 2026-11-27
 

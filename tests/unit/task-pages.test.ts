@@ -174,6 +174,30 @@ it('a note in flight when permission is revoked is dropped', async () => {
   expect(await record.list(BINDING, CONVERSATION)).toEqual([]);
 });
 
+it('a first storage load in flight when permission is revoked does not bring pages back', async () => {
+  await operateAandC(new TaskPageRecord());
+  const get = chrome.storage.session.get as ReturnType<typeof vi.fn>;
+  get.mockClear();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  get.mockImplementationOnce(async (key: string) => {
+    const result = key in stored ? { [key]: stored[key] } : {};
+    await held;
+    return result;
+  });
+  const record = new TaskPageRecord();
+  const listing = record.list(BINDING, CONVERSATION);
+  await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+  await record.clear();
+  release();
+  await listing;
+  expect(await record.list(BINDING, CONVERSATION)).toEqual([]);
+  open(B, 'https://news.example/', 'News');
+  await record.note(BINDING, CONVERSATION, B);
+  expect((await record.list(BINDING, CONVERSATION)).map((entry) => entry.tabId)).toEqual([B]);
+  expect(Object.values(stored[TASK_PAGES_KEY] as object).flat()).toHaveLength(1);
+});
+
 const page = (overrides: Partial<TaskPage> = {}): TaskPage => ({
   pageRef: '33333333-3333-4333-8333-000000000001',
   tabId: A,

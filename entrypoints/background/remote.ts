@@ -2029,6 +2029,9 @@ export function startRemoteBackground() {
       config.enabled ? agentStartBinding(config.relayUrl, state.keyId) : '',
     ).catch(() => undefined);
     if (restored) setAgentStartGrant(restored);
+    // Without a live grant (e.g. it expired while the worker slept) the task
+    // pages recorded under it must not outlive it.
+    else await taskPages.clear().catch(() => {});
     mark('config-applied');
     const savedWorkspaceUrl = (await chrome.storage.local.get([WORKSPACE_URL_KEY]))[
       WORKSPACE_URL_KEY

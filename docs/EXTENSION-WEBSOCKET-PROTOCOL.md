@@ -76,7 +76,7 @@ Agent 随后用 `use-current-tab` 和首轮的 `contextId` 接管，执行前再
 带 `conversation` 的 Agent 任务每次成功执行浏览器操作后，插件记录当时受控的标签页：
 标签页 ID、窗口、主框架 `documentId`、URL 和标题，按最后操作时间排序。
 每个对话最多 5 页、最多 16 个对话，按连接绑定（relay URL + keyId）隔离，保存在
-`chrome.storage.session`（worker 回收后仍在，浏览器重启即清空）；关闭「允许 Agent 发起任务」时清空。
+`chrome.storage.session`（worker 回收后仍在，浏览器重启即清空）；关闭「允许 Agent 发起任务」或该许可到期时清空（含 worker 休眠期间到期、下次启动时发现的情况）。
 侧栏发起的任务和不带 `conversation` 的启动不记录。
 
 | 方向          | 消息                                                                                                     | 含义                       |

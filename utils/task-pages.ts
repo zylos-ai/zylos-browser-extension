@@ -74,11 +74,14 @@ export class TaskPageRecord {
 
   private load() {
     this.loaded ??= (async () => {
+      const revision = this.revision;
       const raw = (
         await this.storage()
           ?.get(TASK_PAGES_KEY)
           .catch(() => undefined)
       )?.[TASK_PAGES_KEY];
+      // A clear() while the read was in flight wins over what was read.
+      if (revision !== this.revision) return;
       const parsed = storedSchema.safeParse(raw);
       // Notes recorded before the load finished are newer; keep them.
       if (parsed.success)
