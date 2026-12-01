@@ -4,7 +4,8 @@
 function domAction(action, option, policy) {
   // Inputs without autocomplete=one-time-code can still be one-time-code fields.
   // Conservative: explicit OTP keywords, or a generic "code" with a numeric
-  // 4-8 character constraint. Promo, postal, invite and similar codes are not OTP.
+  // 4-8 character constraint. Captchas are never OTP. Promo, postal, invite,
+  // PIN and similar codes only stop the generic "code" rule.
   const otpLike = () => {
     if (this.tagName !== 'INPUT') return false;
     const type = (this.getAttribute('type') || 'text').toLowerCase();
@@ -15,19 +16,19 @@ function domAction(action, option, policy) {
       .slice(0, 2048)
       .replace(/([a-z])([A-Z])/g, '$1 $2')
       .toLowerCase();
-    if (!hints.trim()) return false;
+    if (!hints.trim() || /captcha/.test(hints)) return false;
     if (
-      /promo|coupon|voucher|gift|discount|zip|postal|post[-_ ]?code|invit|referr|country|area[-_ ]?code|captcha|card|cvv|cvc|csc/.test(
-        hints,
-      )
-    )
-      return false;
-    if (
-      /(^|[^a-z])(otp|totp|hotp|2fa|mfa)([^a-z]|$)|one[-_ ]?time|passcode|(verification|verify|auth|authentication|sms|login|confirmation|2[-_ ]?step|two[-_ ]?factor)[-_ ]?code|验证码|校验码|动态码|动态密码/.test(
+      /(^|[^a-z])(otp|totp|hotp|2fa|mfa)([^a-z]|$)|one[-_ ]?time|passcode|(verification|verify|auth|authentication|sms|login|2[-_ ]?step|two[-_ ]?factor)[-_ ]?code|验证码|校验码|动态码|动态密码/.test(
         hints,
       )
     )
       return true;
+    if (
+      /promo|coupon|voucher|gift|discount|zip|postal|post[-_ ]?code|invit|referr|country|area[-_ ]?code|card|cvv|cvc|csc|(^|[^a-z])pin([^a-z]|$)/.test(
+        hints,
+      )
+    )
+      return false;
     const max = Number(this.getAttribute('maxlength'));
     const numeric =
       this.getAttribute('inputmode') === 'numeric' ||

@@ -19,7 +19,9 @@
   protected like `autocomplete="one-time-code"` fields: the Agent cannot fill
   them unless the owner allowed OTP entry for the site, and their values are
   redacted in page observations. Previously only the Agent instructions stopped
-  this (#54).
+  this (#54). Explicit OTP keywords decide on their own; promo, postal, invite,
+  card, PIN and similar words only exclude the generic "code" rule. Captcha
+  fields are never treated as OTP.
 
 ## [0.19.0] - 2026-11-27
 

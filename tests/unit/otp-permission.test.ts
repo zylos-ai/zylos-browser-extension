@@ -174,6 +174,10 @@ describe('injected OTP enforcement', () => {
     '<input type="tel" name="code" maxlength="6">',
     '<input name="code" inputmode="numeric" maxlength="6">',
     '<input name="code" pattern="[0-9]*" maxlength="8">',
+    '<input id="cardOtp">',
+    '<input name="otp" placeholder="Code sent for your gift card">',
+    '<input name="sms_code" aria-label="Country SMS code">',
+    '<input name="confirmation_code" inputmode="numeric" maxlength="6">',
   ])('treats plain OTP-like input %s as a one-time-code field', (html) => {
     const field = input(html);
     expect(domAction.call(field, 'sensitive')).toBe(true);
@@ -189,6 +193,10 @@ describe('injected OTP enforcement', () => {
     '<input name="code" inputmode="numeric" maxlength="12">',
     '<input name="invite-code">',
     '<input name="card_security_code">',
+    '<input name="confirmationCode">',
+    '<input aria-label="Confirmation code">',
+    '<input name="pin_code" inputmode="numeric" maxlength="6">',
+    '<input name="captcha" placeholder="验证码">',
     '<input name="search">',
     '<input type="email" name="verification_code">',
   ])('leaves ordinary input %s fillable as before', (html) => {
