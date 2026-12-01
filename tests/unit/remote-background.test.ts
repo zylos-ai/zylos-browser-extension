@@ -948,6 +948,258 @@ describe('decision transport background', () => {
     );
     expect((ws.last('agent-request')!.context as any).pages[0]).toMatchObject({ tabId: 20 });
   });
+  // #55: A and C operated by an earlier task of this conversation, B is the user's current tab.
+  const CONVERSATION = 'c'.repeat(32);
+  const taskTabs: Record<number, Record<string, unknown>> = {
+    10: {
+      id: 10,
+      windowId: 1,
+      status: 'complete',
+      url: 'https://forms.example/apply',
+      title: 'Application form',
+    },
+    11: {
+      id: 11,
+      windowId: 1,
+      status: 'complete',
+      url: 'https://news.example/',
+      title: 'News',
+      active: true,
+    },
+    12: {
+      id: 12,
+      windowId: 1,
+      status: 'complete',
+      url: 'https://search.example/?q=x',
+      title: 'Search results',
+    },
+  };
+  const taskDocuments: Record<number, string> = { 10: 'doc-a', 11: 'doc-b', 12: 'doc-c' };
+  const grantOf = (id: number) => ({
+    id,
+    windowId: 1,
+    url: taskTabs[id]!.url,
+    title: taskTabs[id]!.title,
+  });
+  const resumeSetup = async () => {
+    const ws = await taskStartSetup();
+    chrome.tabs.get = vi.fn(async (id: number) => {
+      if (!taskTabs[id]) throw new Error(`No tab with id: ${id}`);
+      return { ...taskTabs[id] };
+    }) as any;
+    chrome.tabs.query = vi.fn(async () => [{ ...taskTabs[11] }]) as any;
+    Object.assign(chrome.tabs, {
+      create: vi.fn(),
+      update: vi.fn(),
+      reload: vi.fn(),
+      group: vi.fn(),
+    });
+    chrome.webNavigation.getFrame = vi.fn(async ({ tabId }: { tabId: number }) =>
+      taskDocuments[tabId] ? { documentId: taskDocuments[tabId], url: taskTabs[tabId]?.url } : null,
+    ) as any;
+    executor.createTask.mockImplementation(async (input) => {
+      executor.currentControl.mockReturnValue({
+        sessionId: input.taskId,
+        tabId: 10,
+        tabIds: [10],
+        phase: 'ready',
+        windowId: 1,
+      } as any);
+    });
+    // Round 1 opens A by URL and operates A, then C; it ends after a partial fill.
+    const first = await requestStart(ws, {
+      ...startInput,
+      url: 'https://forms.example/apply',
+      conversation: CONVERSATION,
+    } as any);
+    expect(first).toMatchObject({ type: 'resp', result: { status: 'started' } });
+    executor.currentGrant.mockReturnValue(grantOf(10) as any);
+    await respond(ws, ws.last('agent-request')!, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://forms.example/apply' } }],
+    });
+    vi.setSystemTime(Date.now() + 1000);
+    executor.currentGrant.mockReturnValue(grantOf(12) as any);
+    await respond(
+      ws,
+      ws.last('agent-request')!,
+      {
+        kind: 'actions',
+        actions: [{ method: 'open', params: { url: 'https://search.example/?q=x' } }],
+      },
+      2,
+    );
+    await respond(ws, ws.last('agent-request')!, { kind: 'done', text: 'Filled part of it' }, 3);
+    await flush();
+    expect((await state()).loopActive).toBe(false);
+    executor.currentControl.mockReturnValue(null);
+    executor.currentGrant.mockReturnValue(null);
+    vi.mocked(chrome.tabs.query).mockClear();
+    executor.createTask.mockClear();
+    return ws;
+  };
+  const listPages = async (ws: Socket, id = 950) => {
+    ws.receive({ type: 'req', id, method: 'task.pages', params: { conversation: CONVERSATION } });
+    await flush();
+    return ws.frames.findLast((frame) => frame.id === id) as any;
+  };
+  const resumeInput = (extra: Record<string, unknown> = {}, n = 1) => ({
+    requestId: `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`,
+    prompt: 'Fill in the remaining two fields',
+    target: 'task-page',
+    conversation: CONVERSATION,
+    ...extra,
+  });
+  const expectUntouched = () => {
+    expect(executor.createTask).not.toHaveBeenCalled();
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+    expect(chrome.tabs.reload).not.toHaveBeenCalled();
+    expect(chrome.tabs.group).not.toHaveBeenCalled();
+    // The user's current tab B is never looked up as a target.
+    expect(chrome.tabs.query).not.toHaveBeenCalled();
+    expect(vi.mocked(chrome.tabs.get).mock.calls.some(([id]) => id === 11)).toBe(false);
+  };
+  it('lists the conversation task pages, last operated first, with their state', async () => {
+    const ws = await resumeSetup();
+    const listed = await listPages(ws);
+    expect(listed).toMatchObject({ type: 'resp' });
+    expect(listed.result.pages).toEqual([
+      expect.objectContaining({
+        url: 'https://search.example/?q=x',
+        title: 'Search results',
+        state: 'available',
+      }),
+      expect.objectContaining({
+        url: 'https://forms.example/apply',
+        title: 'Application form',
+        state: 'available',
+      }),
+    ]);
+    expect(Object.keys(listed.result.pages[0]).sort()).toEqual([
+      'operatedAt',
+      'pageRef',
+      'state',
+      'title',
+      'url',
+    ]);
+    // Another conversation sees nothing.
+    ws.receive({
+      type: 'req',
+      id: 951,
+      method: 'task.pages',
+      params: { conversation: 'd'.repeat(32) },
+    });
+    await flush();
+    expect(ws.frames.findLast((frame) => frame.id === 951)).toMatchObject({
+      result: { pages: [] },
+    });
+  });
+  it('"continue" resumes the last operated page C while the user is on B', async () => {
+    const ws = await resumeSetup();
+    const started = await requestStart(ws, resumeInput() as any, 960);
+    expect(started).toMatchObject({ type: 'resp', result: { status: 'started' } });
+    const request = ws.last('agent-request')!;
+    expect(request.taskId).toBe((started!.result as any).taskId);
+    // Pinned like a current-tab start: the Agent takes control with use-current-tab.
+    expect((request.context as any).pages[0]).toMatchObject({
+      type: 'current-page',
+      contextId: (started!.result as any).taskId,
+      tabId: 12,
+      url: 'https://search.example/?q=x',
+    });
+    expectUntouched();
+  });
+  it('a named page resumes A by its pageRef while the user is on B', async () => {
+    const ws = await resumeSetup();
+    const pages = (await listPages(ws)).result.pages;
+    const form = pages.find((page: any) => page.title === 'Application form');
+    const started = await requestStart(ws, resumeInput({ pageRef: form.pageRef }) as any, 961);
+    expect(started).toMatchObject({ type: 'resp', result: { status: 'started' } });
+    expect((ws.last('agent-request')!.context as any).pages[0]).toMatchObject({
+      tabId: 10,
+      url: 'https://forms.example/apply',
+    });
+    expectUntouched();
+  });
+  it.each([
+    ['closed', () => delete taskTabs[12], 'TASK_START_TAB_CLOSED', 'closed'],
+    [
+      'reloaded or navigated',
+      () => (taskDocuments[12] = 'doc-c2'),
+      'TASK_START_PAGE_CHANGED',
+      'changed',
+    ],
+  ])(
+    'refuses a resumed page that was %s and never falls back',
+    async (_name, change, code, pageState) => {
+      const savedTab = taskTabs[12];
+      const savedDocument = taskDocuments[12];
+      try {
+        const ws = await resumeSetup();
+        change();
+        expect((await listPages(ws)).result.pages[0]).toMatchObject({ state: pageState });
+        expect(await requestStart(ws, resumeInput() as any, 962)).toMatchObject({
+          type: 'error',
+          code,
+        });
+        expect(ws.frames.filter((frame) => frame.type === 'agent-request')).toHaveLength(3);
+        expect(await state()).toMatchObject({ loopActive: false, chatBusy: false });
+        expectUntouched();
+      } finally {
+        taskTabs[12] = savedTab!;
+        taskDocuments[12] = savedDocument!;
+      }
+    },
+  );
+  it('refuses an unknown pageRef or a conversation without task pages', async () => {
+    const ws = await resumeSetup();
+    expect(
+      await requestStart(
+        ws,
+        resumeInput({ pageRef: '99999999-9999-4999-8999-999999999999' }) as any,
+        963,
+      ),
+    ).toMatchObject({ code: 'TASK_START_NO_TASK_PAGE' });
+    expect(
+      await requestStart(ws, resumeInput({ conversation: 'd'.repeat(32) }, 2) as any, 964),
+    ).toMatchObject({ code: 'TASK_START_NO_TASK_PAGE' });
+    expectUntouched();
+  });
+  it('starts without a conversation record nothing; revoking permission clears the record', async () => {
+    const ws = await resumeSetup();
+    await ask({ type: 'remote-agent-start-set-enabled', enabled: false });
+    expect(await listPages(ws)).toMatchObject({ type: 'error', code: 'TASK_START_DISABLED' });
+    expect(await requestStart(ws, resumeInput() as any, 965)).toMatchObject({
+      code: 'TASK_START_DISABLED',
+    });
+    await ask({ type: 'remote-agent-start-set-enabled', enabled: true });
+    await flush();
+    expect((await listPages(ws, 966)).result.pages).toEqual([]);
+    // A start that names no conversation operates pages without recording them.
+    executor.createTask.mockImplementation(async (input) => {
+      executor.currentControl.mockReturnValue({
+        sessionId: input.taskId,
+        tabId: 10,
+        tabIds: [10],
+        phase: 'ready',
+        windowId: 1,
+      } as any);
+    });
+    await requestStart(
+      ws,
+      { ...startInput, requestId: '88888888-8888-4888-8888-888888888888' },
+      967,
+    );
+    executor.currentGrant.mockReturnValue(grantOf(10) as any);
+    await respond(ws, ws.last('agent-request')!, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://forms.example/apply' } }],
+    });
+    await respond(ws, ws.last('agent-request')!, { kind: 'done', text: 'Done' }, 2);
+    await flush();
+    expect((await listPages(ws, 968)).result.pages).toEqual([]);
+  });
   const DAY = 86_400_000;
   const BINDING = 'wss://agent.example/browser-remote/ext|abababababab';
   const grantRecord = () => storage.agentStartGrant as Record<string, unknown> | undefined;
@@ -2442,6 +2694,7 @@ describe('decision transport background', () => {
     expect(ws.last('hello')!.capabilities).toEqual([
       'agent-task-start-v1',
       'agent-task-current-tab-v1',
+      'agent-task-page-v1',
       'agent-task-append-v1',
       'recovery-closed-shadow-v1',
       'recovery-child-frames-v1',

@@ -69,6 +69,36 @@ Agent 随后用 `use-current-tab` 和首轮的 `contextId` 接管，执行前再
 `TASK_START_PAGE_CHANGED`（启动过程中关闭、导航、刷新或移到其他窗口）。成功返回
 `{requestId,taskId,status:"started"|"existing"}`。
 
+### 续用上一轮任务页：`agent-task-page-v1`
+
+插件在 `hello` 声明 `agent-task-page-v1` 时，Remote 可以在 `task.start` 中附加
+`conversation`（32–64 位小写十六进制，由 Remote 根据 Agent 对话计算的不透明标识，插件不知道对应哪个聊天）。
+带 `conversation` 的 Agent 任务每次成功执行浏览器操作后，插件记录当时受控的标签页：
+标签页 ID、窗口、主框架 `documentId`、URL 和标题，按最后操作时间排序。
+每个对话最多 5 页、最多 16 个对话，按连接绑定（relay URL + keyId）隔离，保存在
+`chrome.storage.session`（worker 回收后仍在，浏览器重启即清空）；关闭「允许 Agent 发起任务」时清空。
+侧栏发起的任务和不带 `conversation` 的启动不记录。
+
+| 方向          | 消息                                                                                                     | 含义                       |
+| ------------- | -------------------------------------------------------------------------------------------------------- | -------------------------- |
+| Remote → 插件 | `{type:"req",id,method:"task.pages",params:{conversation}}`                                              | 列出该对话的近期任务页     |
+| 插件 → Remote | `{type:"resp",id,result:{pages:[{pageRef,url,title,operatedAt,state}]}}`                                 | 最近操作的在前             |
+| Remote → 插件 | `{type:"req",id,method:"task.start",params:{requestId,prompt,target:"task-page",conversation,pageRef?}}` | 在记录的任务页上开始新任务 |
+
+`state` 为 `available`、`closed`、`changed`（刷新、跳转、被浏览器丢弃）或 `unavailable`
+（受限页面、站点规则禁止等）。`url`/`title` 始终是任务操作时记录的值，不返回已变化标签页的当前内容。
+`pageRef` 为该对话中某个标签页的稳定 UUID。`task.pages` 只读，同样要求会话权限（`TASK_START_DISABLED`）。
+
+`target:"task-page"` 不带 `pageRef` 时选最后操作的页，带 `pageRef` 时只选该页；
+插件不做名称匹配，用户点名哪一页由 Agent 根据 `task.pages` 判断，不唯一时询问用户。
+所选页失效时直接拒绝，不改用其他记录页、当前页或新标签页：`TASK_START_NO_TASK_PAGE`
+（该对话没有记录，或 `pageRef` 不在记录中）、`TASK_START_TAB_CLOSED`、`TASK_START_PAGE_CHANGED`
+（文档已不是记录的那个：刷新、跨文档跳转、正在导航或标签被丢弃；同文档内的 hash/History 变化不算），
+以及与当前页相同的 `TASK_START_PAGE_RESTRICTED`、`TASK_START_SITE_DENIED`、`TASK_START_PAGE_NOT_READY`。
+校验通过后按 `current-tab` 的方式捕获并固定该页，不激活、不刷新、不导航、不建组，
+也不读取用户当前所在的标签页；Agent 随后用 `use-current-tab` 和首轮 `contextId` 接管，执行前再次核对文档。
+旧 Remote 不发送这些字段；旧插件未声明能力，Remote 不转发 `conversation`，也拒绝 `task-page`。
+
 ### 临时断线恢复：`task-resume-v1`
 
 双方声明此能力后，仅在同一个插件 background 实例和同一个 Remote 进程仍存活时恢复。
@@ -528,6 +558,7 @@ Remote 也不会发送请求。
 | [utils/page-context.ts](../utils/page-context.ts)                       | 捕获页面对象与页面绑定                    |
 | [utils/browser-loop.ts](../utils/browser-loop.ts)                       | 首轮/后续请求、决策循环                   |
 | [utils/agent-task-append.ts](../utils/agent-task-append.ts)             | 任务结束后的后续回复校验与限制            |
+| [utils/task-pages.ts](../utils/task-pages.ts)                           | 对话近期任务页记录、续用校验              |
 | [entrypoints/background/remote.ts](../entrypoints/background/remote.ts) | 连接、握手、runtime 输入与 WebSocket 输出 |
 | [components/RemotePanel.tsx](../components/RemotePanel.tsx)             | 用户输入和选区展示                        |
 
