@@ -764,3 +764,143 @@ test.each(['panel_stop', 'command_stop'])(
     assert.equal(s.tabs.has(task.tabId), false);
   },
 );
+
+// #53: Chrome can close a fresh task tab's debugger session (target_closed) right
+// after attach, for example when another extension embeds its frame as the page
+// loads. Before any operation ran, the extension reattaches instead of ending.
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor(predicate, ms = 3000) {
+  const until = Date.now() + ms;
+  while (!predicate()) {
+    if (Date.now() > until) throw new Error('Timed out waiting for condition');
+    await settle(10);
+  }
+}
+/** Chrome closes the debugger session during the next `count` attaches, at `method`. */
+function detachDuringAttach(s, method, count = 1) {
+  const send = chrome.debugger.sendCommand;
+  let remaining = count;
+  chrome.debugger.sendCommand = async (target, name, params) => {
+    if (name === method && !target.sessionId && remaining > 0) {
+      remaining--;
+      s.attached.delete(target.tabId);
+      chrome.debugger.onDetach.emit({ tabId: target.tabId }, 'target_closed');
+      throw new Error('Debugger is not attached to the tab with id: ' + target.tabId);
+    }
+    return send(target, name, params);
+  };
+}
+
+test('task start: a target_closed detach right after attach reattaches instead of ending control', async () => {
+  const s = await fixture();
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.ok(s.attached.has(task.tabId));
+  s.attached.delete(task.tabId);
+  chrome.debugger.onDetach.emit({ tabId: task.tabId }, 'target_closed');
+  // Control and the owned tab stay; the agent start is not refused.
+  assert.equal(s.executor.currentControl()?.sessionId, task.sessionId);
+  assert.ok(s.tabs.has(task.tabId));
+  await waitFor(() => s.attached.has(task.tabId) && s.executor.currentGrant());
+  assert.equal(s.executor.currentControl()?.sessionId, task.sessionId);
+  assert.equal(s.tabs.get(task.tabId).groupId, task.groupId);
+  await s.executor.release(false);
+});
+
+test('task start: a detach before the grant (during attach setup) is retried, not released', async () => {
+  const s = await fixture();
+  detachDuringAttach(s, 'Page.enable');
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.ok(task, 'createTask keeps control of the new tab');
+  assert.ok(s.tabs.has(task.tabId));
+  await waitFor(() => s.attached.has(task.tabId) && s.executor.currentGrant());
+  assert.equal(s.executor.currentControl()?.sessionId, task.sessionId);
+  await s.executor.release(false);
+});
+
+test('task start: a transient foreign-frame refusal is retried without a task turn', async () => {
+  const s = await fixture();
+  const attach = chrome.debugger.attach;
+  let refusals = 1;
+  chrome.debugger.attach = async (target, version) => {
+    if (refusals-- > 0)
+      throw new Error('Cannot access a chrome-extension:// URL of different extension');
+    return attach(target, version);
+  };
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.ok(task);
+  await waitFor(() => s.attached.has(task.tabId) && s.executor.currentGrant());
+  await s.executor.release(false);
+});
+
+test('task start: bounded reattach; exhaustion reports target_closed and keeps the tab', async () => {
+  const s = await fixture();
+  detachDuringAttach(s, 'Emulation.setFocusEmulationEnabled', Infinity);
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.ok(task);
+  await waitFor(() => !s.executor.currentControl(), 5000);
+  assert.equal(s.executor.lastControlEndReason(), 'target_closed');
+  assert.ok(s.tabs.has(task.tabId), 'involuntary loss hands the task tab back');
+  const attaches = s.calls.filter((c) => c.method === 'Page.enable' && !c.sessionId).length;
+  assert.equal(attaches, 4, 'the first attach plus three bounded retries');
+});
+
+test('the first operation ends the start window: later detaches use the task rules', async () => {
+  const s = await fixture();
+  await s.start();
+  const task = s.executor.currentControl();
+  await s.command({ op: 'snapshot' }).catch(() => {});
+  chrome.debugger.onDetach.emit({ tabId: task.tabId }, 'target_closed');
+  await settle(10);
+  assert.equal(s.executor.currentControl(), null);
+  assert.equal(s.executor.lastControlEndReason(), 'target_closed');
+  assert.ok(s.tabs.has(task.tabId));
+});
+
+test('Chrome Cancel during a task start still ends control immediately', async () => {
+  const s = await fixture();
+  await s.start();
+  const task = s.executor.currentControl();
+  chrome.debugger.onDetach.emit({ tabId: task.tabId }, 'canceled_by_user');
+  await settle(10);
+  assert.equal(s.executor.currentControl(), null);
+  assert.equal(s.executor.lastControlEndReason(), 'canceled_by_user');
+});
+
+test('open on a new tab: a detach before the grant suspends into recovery instead of target_refresh_failed', async () => {
+  const s = await fixture();
+  const suspended = vi.fn();
+  s.executor.configureControlRecovery({
+    enabled: () => true,
+    onSuspended: suspended,
+    onRevoked: () => {},
+  });
+  const create = chrome.tabs.create;
+  // The new tab has no committed URL yet, so createTask cannot attach.
+  chrome.tabs.create = async (props) => {
+    const tab = await create({ ...props, url: '', pendingUrl: props.url, status: 'loading' });
+    s.tabs.get(tab.id).url = '';
+    return tab;
+  };
+  await s.start();
+  const task = s.executor.currentControl();
+  assert.equal(s.executor.currentGrant(), null);
+  await s.command({ op: 'tabs' }); // The round's next operation ends the start window.
+  detachDuringAttach(s, 'Page.enable');
+  const tab = s.tabs.get(task.tabId);
+  Object.assign(tab, {
+    url: 'https://example.com/task',
+    pendingUrl: undefined,
+    status: 'complete',
+  });
+  chrome.tabs.onUpdated.emit(tab.id, { status: 'complete' }, { ...tab });
+  await waitFor(() => suspended.mock.calls.length > 0);
+  await settle(10);
+  assert.equal(s.executor.currentControl()?.sessionId, task.sessionId);
+  assert.ok(s.executor.currentControlRecovery(), 'a recovery lease replaces the release');
+  assert.ok(s.tabs.has(task.tabId));
+  await s.executor.release(false);
+});

@@ -1647,6 +1647,13 @@ export function startRemoteBackground() {
               captureCurrentPage(id, windowId, tabId),
             );
           };
+          // Chrome, not the browser user, ended control of the new task tab (for
+          // example a target_closed detach the executor could not reattach, #53).
+          // Reporting TASK_START_REVOKED would tell the Agent the user refused.
+          const lostStartCode = () =>
+            ['target_closed', 'foreign_frame'].includes(lastControlEndReason() ?? '')
+              ? 'TASK_START_CONTROL_LOST'
+              : 'TASK_START_REVOKED';
           const startInNewTab = async (url: string) => {
             const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
             check();
@@ -1663,7 +1670,7 @@ export function startRemoteBackground() {
             });
             check();
             const control = currentControl();
-            if (!control || control.sessionId !== id) throw taskStartError('TASK_START_REVOKED');
+            if (!control || control.sessionId !== id) throw taskStartError(lostStartCode());
             return waitForTaskPage(
               control.tabId,
               control.windowId,
@@ -1671,7 +1678,7 @@ export function startRemoteBackground() {
                 check();
                 const owned = currentControl();
                 if (owned?.sessionId !== id || owned.tabId !== control.tabId)
-                  throw taskStartError('TASK_START_REVOKED');
+                  throw taskStartError(lostStartCode());
               },
               () => captureCurrentPage(id, control.windowId, control.tabId),
             );

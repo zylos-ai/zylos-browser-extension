@@ -725,6 +725,38 @@ describe('decision transport background', () => {
     finish();
     expect((await saving).ok).toBe(true);
   });
+  it.each([
+    ['target_closed', 'TASK_START_CONTROL_LOST'],
+    ['foreign_frame', 'TASK_START_CONTROL_LOST'],
+    ['canceled_by_user', 'TASK_START_REVOKED'],
+    ['tab_closed', 'TASK_START_REVOKED'],
+    ['other', 'TASK_START_REVOKED'],
+  ])(
+    'control lost while waiting for the first page (%s) is reported as %s (#53)',
+    async (cause, code) => {
+      const ws = await taskStartSetup();
+      vi.mocked(chrome.tabs.get).mockResolvedValue({
+        id: 20,
+        windowId: 1,
+        status: 'loading',
+        pendingUrl: startInput.url,
+      } as any);
+      ws.receive({ type: 'req', id: 900, method: 'task.start', params: startInput });
+      await flush();
+      executor.currentControl.mockReturnValue(null);
+      executor.lastControlEndReason.mockReturnValue(cause as any);
+      try {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(ws.frames.findLast((frame) => frame.id === 900)).toMatchObject({
+          type: 'error',
+          code,
+        });
+        expect(ws.last('agent-request')).toBeUndefined();
+      } finally {
+        executor.lastControlEndReason.mockReturnValue('recovery_failed');
+      }
+    },
+  );
   it('revoking permission during task creation prevents a late task start', async () => {
     const ws = await taskStartSetup();
     let finish!: () => void;

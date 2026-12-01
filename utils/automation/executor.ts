@@ -140,6 +140,79 @@ const AUTO_RECOVERY_BURST_MS = 30_000;
 const autoRecoveryAttempts = new WeakMap<Scope, number[]>();
 let recoveredRefs: Map<string, ElementRef> | undefined;
 let recovery: RecoveryLease | undefined;
+// #53: Chrome can close the debugger session of a task tab it just created with
+// target_closed (for example when another extension embeds its frame while the
+// first page loads). No browser operation has run on that tab yet, so until the
+// first one does, the extension reattaches by itself a bounded number of times
+// instead of releasing control. The start window is bounded in time as well.
+export const TASK_START_REATTACH_WINDOW_MS = 10_000;
+export const TASK_START_REATTACH_DELAYS_MS: readonly number[] = [150, 500, 1_000];
+let taskStart:
+  | {
+      session: Scope;
+      until: number;
+      attempts: number;
+      timer?: ReturnType<typeof setTimeout>;
+    }
+  | undefined;
+// The tab syncTarget attached but has not granted yet: a detach in that window
+// arrives before `grant` is set and must not be mistaken for an unrelated tab.
+let attaching: { tabId: number; detached?: string; handled?: boolean } | undefined;
+function endTaskStartWindow() {
+  if (taskStart) clearTimeout(taskStart.timer);
+  taskStart = undefined;
+}
+/** True when the start window covers this session and schedules another attach. */
+function retryTaskStartAttach(session: Scope, cause: 'target_closed' | 'foreign_frame') {
+  const start = taskStart;
+  if (
+    !start ||
+    start.session !== session ||
+    control !== session ||
+    recovery ||
+    parked ||
+    Date.now() >= start.until ||
+    start.attempts >= TASK_START_REATTACH_DELAYS_MS.length
+  ) {
+    if (start?.session === session) endTaskStartWindow();
+    return false;
+  }
+  const delay = TASK_START_REATTACH_DELAYS_MS[start.attempts++]!;
+  recordDiagnostic('operation-result', undefined, {
+    source: 'executor',
+    method: 'recover-control',
+    status: 'error',
+    code: cause === 'foreign_frame' ? 'FOREIGN_FRAME_PRESENT' : 'RECOVERY_ATTACH_FAILED',
+    count: start.attempts,
+  });
+  clearTimeout(start.timer);
+  start.timer = setTimeout(() => {
+    if (taskStart !== start || control !== session || recovery || parked) return;
+    recordDiagnostic('operation-start', undefined, {
+      source: 'executor',
+      method: 'recover-control',
+    });
+    void syncTarget().then(
+      () => {
+        if (grant && control === session)
+          recordDiagnostic('operation-result', undefined, {
+            source: 'executor',
+            method: 'recover-control',
+            status: 'success',
+          });
+      },
+      (error) => {
+        if (control !== session || recovery) return;
+        if ((error as { code?: string }).code === 'FOREIGN_FRAME_PRESENT') {
+          if (retryTaskStartAttach(session, 'foreign_frame')) return;
+          detachReason = 'foreign_frame';
+        }
+        void release(true, false, 'target_refresh_failed').catch(() => {});
+      },
+    );
+  }, delay);
+  return true;
+}
 let initializingFrames: { tabId: number; valid: () => boolean } | undefined;
 const recoveryAttempts = new WeakMap<Scope, number[]>();
 // An unconfirmed late detach must not let a later task inherit the old debugger.
@@ -183,7 +256,12 @@ export function abortControlRecovery(outcome: RecoveryOutcome = 'revoked') {
  * Chrome refused because a foreign extension frame is embedded: there is no grant
  * yet, but the same inspected-removal consent path applies.
  */
-function suspendControl(refused?: { id: number; url: string; document?: PageDocument }) {
+function suspendControl(refused?: {
+  id: number;
+  url: string;
+  document?: PageDocument;
+  foreignFrame?: boolean;
+}) {
   const target = refused ?? grant;
   if (
     !control ||
@@ -204,7 +282,7 @@ function suspendControl(refused?: { id: number; url: string; document?: PageDocu
     tabId: target.id,
     consent: consentRevision,
     attempted: false,
-    ...(refused ? { foreignFrame: true } : {}),
+    ...(refused && refused.foreignFrame !== false ? { foreignFrame: true } : {}),
     timer: undefined as unknown as ReturnType<typeof setTimeout>,
     ...(recoveryHooks?.frameSelectionEnabled?.() &&
     document?.tabId === target.id &&
@@ -267,7 +345,7 @@ export type ControlEndReason =
   | 'tab_moved'
   | 'other';
 let endReason: ControlEndReason | undefined;
-let detachReason: 'target_closed' | 'canceled_by_user' | undefined;
+let detachReason: 'target_closed' | 'canceled_by_user' | 'foreign_frame' | undefined;
 /** The cause of the most recent involuntary release, if any. */
 export const lastControlEndReason = () => endReason;
 // Releases that hand still-open task tabs back instead of closing them:
@@ -299,6 +377,8 @@ function controlEndReason(
   if (suspended)
     return suspended.terminalOutcome === 'expired' ? 'recovery_expired' : 'recovery_failed';
   if (reason === 'debugger_detach') return detachReason ?? 'target_closed';
+  // A target that Chrome closed while it was being (re)attached (#53).
+  if (reason === 'target_refresh_failed' && detachReason) return detachReason;
   return 'other';
 }
 const refs = new Map<string, ElementRef>();
@@ -495,6 +575,8 @@ export async function useExistingTab(
   assertActive: () => void,
 ) {
   if (recovery) fail('CONTROL_SUSPENDED');
+  // Taking over the start tab is the task's first operation (#53).
+  if (taskStart?.session === control) endTaskStartWindow();
   endReason = undefined; // Never carry a previous task's cause into this one.
   const tab = await chrome.tabs.get(expected.tabId).catch(() => null);
   assertActive();
@@ -632,6 +714,8 @@ export async function release(cleanup = true, strict = false, reason: Diagnostic
         .catch(() => {});
   }
   if (suspended) clearTimeout(suspended.timer);
+  endTaskStartWindow();
+  attaching = undefined;
   recordControlDiagnostic(reason);
   recordDiagnostic('release', reason, { source: 'executor' });
   clearTimeout(pauseTimer);
@@ -759,6 +843,7 @@ export async function createTask(initial: {
   }
   control = session;
   parked = false;
+  taskStart = { session, until: Date.now() + TASK_START_REATTACH_WINDOW_MS, attempts: 0 };
   publish();
   try {
     await markTask(session, 'ready');
@@ -824,8 +909,19 @@ function syncTarget() {
         suspendControl({ id: tab.id, url: tab.url!, document })
       )
         fail('CONTROL_SUSPENDED', FOREIGN_FRAME_MESSAGE);
+      // Without a task turn (agent start still waiting for its first page), wait
+      // for a transient frame to go instead of ending the start (#53).
+      if (
+        control === session &&
+        !parked &&
+        session.tabId === targetId &&
+        retryTaskStartAttach(session, 'foreign_frame')
+      )
+        return;
       throw error;
     }
+    const pending: NonNullable<typeof attaching> = { tabId: tab.id };
+    attaching = pending;
     try {
       if (control !== session || parked || session.tabId !== targetId) return;
       await diagnosticSend({ tabId: tab.id }, 'Page.enable');
@@ -855,15 +951,72 @@ function syncTarget() {
       await diagnosticSend({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', {
         enabled: true,
       });
+      if (pending.detached) throw new Error(`Debugger detached: ${pending.detached}`);
+      if (grant?.id === tab.id) detachReason = undefined;
       publish();
+    } catch (error) {
+      // onDetach already moved control on (start reattach or recovery lease).
+      if (pending.handled) {
+        if ((recovery as RecoveryLease | undefined)?.session === session) fail('CONTROL_SUSPENDED');
+        return;
+      }
+      if (!pending.detached) throw error;
+      if (await lostWhileAttaching(session, targetId, tab, pending.detached)) return;
+      throw error;
     } finally {
+      if (attaching === pending) attaching = undefined;
       if (grant?.id !== tab.id) await detachTab({ tabId: tab.id }).catch(() => {});
     }
   });
 }
+/**
+ * Chrome closed the debugger session after attach but before (or while) this
+ * extension granted the tab, so onDetach could not match it to `grant` (#53).
+ * Treat it like a detach of the granted tab: reattach during a task start, offer
+ * recovery during a task, and otherwise report the real cause on release.
+ * Returns true when another attach is scheduled and control is still held.
+ */
+async function lostWhileAttaching(
+  session: Scope,
+  targetId: number,
+  tab: chrome.tabs.Tab & { id: number },
+  reason: string,
+) {
+  if (grant?.id === tab.id) dropGrant();
+  const current = () => control === session && !parked && session.tabId === targetId;
+  if (!current()) return false;
+  if (reason !== 'target_closed') {
+    detachReason = reason === 'canceled_by_user' ? reason : 'target_closed';
+    return false;
+  }
+  const document = recoveryHooks?.frameSelectionEnabled?.()
+    ? await getPageDocument(tab).catch(() => undefined)
+    : undefined;
+  if (!current()) return false;
+  // A task turn judges recovery exactly as for a detach after the grant.
+  if (suspendControl({ id: tab.id, url: tab.url!, document, foreignFrame: false })) {
+    void noteForeignFrameDetach(recovery!);
+    fail('CONTROL_SUSPENDED');
+  }
+  if (retryTaskStartAttach(session, 'target_closed')) return true;
+  detachReason = 'target_closed';
+  return false;
+}
+/** Forget a tab whose debugger session Chrome already closed, without releasing control. */
+function dropGrant() {
+  cursor = null;
+  grant = null;
+  grantedDocument = undefined;
+  dialog = null;
+  networkActivity.clear();
+  clearFrameSessions();
+  invalidate('debugger_detach');
+  publish();
+}
 function refreshTaskTarget() {
   void syncTarget().catch(() => {
-    if (control) void release(true, false, 'target_refresh_failed');
+    // A recovery lease ends through its own decision, expiry or Stop (#53).
+    if (control && !recovery) void release(true, false, 'target_refresh_failed');
   });
 }
 export function initializeExecutor() {
@@ -932,14 +1085,26 @@ export function initializeExecutor() {
       abortControlRecovery();
       return;
     }
-    if (grant?.id !== source.tabId) return;
-    if (
-      !(source as { sessionId?: string }).sessionId &&
-      reason === 'target_closed' &&
-      suspendControl()
-    ) {
-      void noteForeignFrameDetach(recovery!);
+    const childSession = !!(source as { sessionId?: string }).sessionId;
+    const pending = !childSession && attaching?.tabId === source.tabId ? attaching : undefined;
+    if (grant?.id !== source.tabId) {
+      // Attached but not granted yet: syncTarget handles it when its next call fails.
+      if (pending) pending.detached = reason;
       return;
+    }
+    if (!childSession && reason === 'target_closed' && control) {
+      if (suspendControl()) {
+        if (pending) pending.handled = true;
+        void noteForeignFrameDetach(recovery!);
+        return;
+      }
+      // No task turn can judge a recovery yet (an agent start is still waiting for
+      // its first page): reattach instead of ending the start (#53).
+      if (retryTaskStartAttach(control, 'target_closed')) {
+        if (pending) pending.handled = true;
+        dropGrant();
+        return;
+      }
     }
 
     cursor = null; // The visual's short TTL also cleans up after external detachment.
@@ -1816,6 +1981,9 @@ export async function execute(
   deadline: number,
   options?: ExecutionOptions,
 ): Promise<any> {
+  // The first browser operation ends the task start's automatic reattachment (#53):
+  // from here a detach can interrupt an action, so recovery needs the task's rules.
+  if (taskStart?.session === control) endTaskStartWindow();
   const action = command.op === 'dialog' && command.action === 'get' ? 'dialog-get' : command.op;
   const target = command.op === 'open' || command.op === 'new-tab' ? command.url : grant?.url;
   if (target && !['finish', 'pause', 'stop', 'close-tab', 'finalize'].includes(command.op))
