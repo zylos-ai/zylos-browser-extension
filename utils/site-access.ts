@@ -51,6 +51,8 @@ export const siteGrantSchema = z
     mode: siteModeSchema,
     createdAt: timestamp,
     expiresAt: timestamp.nullable(),
+    // Owner-only delegation of one-time-code entry (#54). Never set by default rules.
+    allowOtp: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -59,6 +61,10 @@ export const siteGrantSchema = z
         (grant.expiresAt > grant.createdAt && grant.expiresAt - grant.createdAt <= MAX_GRANT_MS)) &&
       validSitePattern(grant.origin, grant.matchType || 'origin'),
     'Invalid authorization lifetime',
+  )
+  .refine(
+    (grant) => !grant.allowOtp || (grant.mode === 'interactive' && grant.expiresAt !== null),
+    'One-time code entry requires an expiring interactive rule',
   );
 export const siteAccessEventSchema = z
   .object({
@@ -256,6 +262,7 @@ export function grantSiteAccess(
   mode: SiteGrant['mode'],
   durationMinutes: number | null,
   matchType: SiteMatchType = 'origin',
+  allowOtp = false,
 ): Promise<void> {
   const epoch = generation;
   return serial(async () => {
@@ -264,6 +271,9 @@ export function grantSiteAccess(
     siteMatchTypeSchema.parse(matchType);
     if (!validSitePattern(origin, matchType)) fail('SITE_PATTERN_INVALID');
     siteDurationSchema.parse(durationMinutes);
+    z.boolean().parse(allowOtp);
+    if (allowOtp && (mode !== 'interactive' || durationMinutes === null))
+      fail('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
     const now = Date.now();
     const grant = siteGrantSchema.parse({
       id: crypto.randomUUID(),
@@ -272,6 +282,7 @@ export function grantSiteAccess(
       mode,
       createdAt: now,
       expiresAt: durationMinutes === null ? null : now + durationMinutes * 60_000,
+      ...(allowOtp ? { allowOtp: true } : {}),
     });
     const next = [
       ...grants.filter(
@@ -289,7 +300,7 @@ export function grantSiteAccess(
             id: crypto.randomUUID(),
             at: now,
             origin,
-            action: 'grant',
+            action: allowOtp ? 'grant-otp' : 'grant',
             allowed: mode !== 'denied',
             mode,
             grantId: grant.id,
@@ -342,6 +353,35 @@ export function clearSiteAccess(): Promise<void> {
   return serial(async () => {
     if (binding) await persist([], []);
   });
+}
+
+/**
+ * Whether the owner allowed Agent one-time-code entry for this exact frame URL.
+ * Only a live, interactive custom grant with allowOtp qualifies; default rules,
+ * recovery state and an uninitialized policy never do. Password fields are not
+ * affected by this and stay user-only.
+ */
+export function siteOtpAllowed(url: unknown): boolean {
+  if (recoveryRequired) return false;
+  const result = decision(url);
+  return result.mode === 'interactive' && 'grant' in result && result.grant?.allowOtp === true;
+}
+
+/** Live site rules that currently allow Agent OTP entry, for the Agent instructions. */
+export function otpEntrySites(): string[] {
+  if (!initialized || recoveryRequired) return [];
+  const now = Date.now();
+  return grants
+    .filter(
+      (grant) =>
+        grant.allowOtp === true &&
+        grant.mode === 'interactive' &&
+        grant.createdAt <= now &&
+        grant.expiresAt !== null &&
+        grant.expiresAt > now,
+    )
+    .map((grant) => grant.origin)
+    .sort();
 }
 
 export function isSiteUrlBlocked(url: unknown): boolean {

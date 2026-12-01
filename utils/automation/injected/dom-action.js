@@ -1,7 +1,56 @@
 // Runs in the element's own execution context, including iframe and shadow roots.
-function domAction(action, option) {
-  const sensitive = this.matches?.('input[type=password],input[autocomplete=one-time-code]');
-  if (action === 'sensitive') return !!sensitive;
+// `policy.otp` is computed by the extension from owner-only site rules (#54).
+// Pages and Agents cannot set it; password fields ignore it.
+function domAction(action, option, policy) {
+  // Inputs without autocomplete=one-time-code can still be one-time-code fields.
+  // Conservative: explicit OTP keywords, or a generic "code" with a numeric
+  // 4-8 character constraint. Promo, postal, invite and similar codes are not OTP.
+  const otpLike = () => {
+    if (this.tagName !== 'INPUT') return false;
+    const type = (this.getAttribute('type') || 'text').toLowerCase();
+    if (!['text', 'number', 'tel'].includes(type)) return false;
+    const hints = ['name', 'id', 'autocomplete', 'aria-label', 'placeholder']
+      .map((name) => this.getAttribute(name) || '')
+      .join(' ')
+      .slice(0, 2048)
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .toLowerCase();
+    if (!hints.trim()) return false;
+    if (
+      /promo|coupon|voucher|gift|discount|zip|postal|post[-_ ]?code|invit|referr|country|area[-_ ]?code|captcha|card|cvv|cvc|csc/.test(
+        hints,
+      )
+    )
+      return false;
+    if (
+      /(^|[^a-z])(otp|totp|hotp|2fa|mfa)([^a-z]|$)|one[-_ ]?time|passcode|(verification|verify|auth|authentication|sms|login|confirmation|2[-_ ]?step|two[-_ ]?factor)[-_ ]?code|验证码|校验码|动态码|动态密码/.test(
+        hints,
+      )
+    )
+      return true;
+    const max = Number(this.getAttribute('maxlength'));
+    const numeric =
+      this.getAttribute('inputmode') === 'numeric' ||
+      type === 'number' ||
+      type === 'tel' ||
+      /^\^?(\[0-9\]|\\d)/.test(this.getAttribute('pattern') || '');
+    return /(^|[^a-z])code([^a-z]|$)/.test(hints) && numeric && max >= 4 && max <= 8;
+  };
+  // Re-evaluated before each write: a page can change the type or attributes.
+  const classify = () => {
+    const password = !!this.matches?.('input[type=password]');
+    const otp = !password && (!!this.matches?.('input[autocomplete=one-time-code]') || otpLike());
+    return { password, otp };
+  };
+  const writeError = ({ password, otp }) =>
+    password
+      ? 'Password fields are handled by the user'
+      : otp && policy?.otp !== true
+        ? 'OTP fields are handled by the user unless the owner allows Agent one-time-code entry for this site in the extension panel'
+        : '';
+  const kind = classify();
+  const sensitive = kind.password || kind.otp;
+  if (action === 'sensitive') return sensitive;
   const doc = this.ownerDocument;
   const view = doc.defaultView;
   const active = () => {
@@ -67,7 +116,7 @@ function domAction(action, option) {
       focused: active(),
       sensitive: !!sensitive,
       editable:
-        !sensitive &&
+        !writeError(kind) &&
         !disabled() &&
         !this.readOnly &&
         (this.isContentEditable || /^(INPUT|TEXTAREA)$/.test(this.tagName)),
@@ -174,7 +223,13 @@ function domAction(action, option) {
     return { x, y };
   }
   if (action === 'focus') {
-    if (sensitive) throw new Error('Password and OTP fields are handled by the user');
+    // Key presses into credentials stay user-only, even where OTP fill is allowed.
+    if (sensitive)
+      throw new Error(
+        kind.password
+          ? 'Password fields are handled by the user'
+          : 'OTP fields do not accept Agent key presses; use fill where the owner allowed it',
+      );
     this.focus({ preventScroll: true });
     if (!active()) throw new Error('Could not focus element');
     return null;
@@ -182,8 +237,8 @@ function domAction(action, option) {
   if (['prepare-input', 'commit-input', 'read-input-state'].includes(action)) {
     const assertEditable = () => {
       if (!this.isConnected) throw new Error('Element is detached');
-      if (this.matches?.('input[type=password],input[autocomplete=one-time-code]'))
-        throw new Error('Password and OTP fields are handled by the user');
+      const blocked = writeError(classify());
+      if (blocked) throw new Error(blocked);
       if (
         !(
           this instanceof view.HTMLInputElement ||
@@ -252,7 +307,8 @@ function domAction(action, option) {
     }
     assertEditable();
     if (!active()) throw new Error('Focus changed during input preparation');
-    if (action === 'commit-input') return null;
+    // Lets the extension redact and audit an owner-allowed one-time code.
+    if (action === 'commit-input') return classify().otp ? { otp: true } : null;
     const r = this.getBoundingClientRect();
     return {
       x: r.x + Math.min(r.width / 2, 18),

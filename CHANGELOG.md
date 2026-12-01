@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Added
+
+- Owner-allowed one-time codes (#54). When adding an "Allow actions" site rule,
+  the owner can tick "Let the Agent enter one-time codes (OTP) on this site". It
+  is off by default, only available on expiring rules, and only the extension
+  panel can turn it on. The Agent may then fill OTP fields on that site with a
+  code the owner made available to it. Password fields always stay user-only.
+  Entered codes are redacted from detailed diagnostics and each entry is listed
+  in the local site access history (origin only).
+
+### Changed
+
+- Plain text inputs that clearly ask for a verification code (OTP/2FA/MFA,
+  "verification code", 验证码, or a numeric 4-8 character "code" field) are now
+  protected like `autocomplete="one-time-code"` fields: the Agent cannot fill
+  them unless the owner allowed OTP entry for the site, and their values are
+  redacted in page observations. Previously only the Agent instructions stopped
+  this (#54).
+
 ## [0.19.0] - 2026-11-27
 
 Requires Chrome 140 or later. Pairs with zylos-browser-remote 0.13.0: starting

@@ -35,6 +35,10 @@ export function SiteAccessSettings({
   const [matchType, setMatchType] = useState<'origin' | 'domain' | 'domain-regex'>('origin');
   const [mode, setMode] = useState<'denied' | 'read-only' | 'interactive'>('read-only');
   const [duration, setDuration] = useState('1');
+  const [allowOtp, setAllowOtp] = useState(false);
+  // OTP delegation only applies to expiring interactive rules (#54).
+  const otpAvailable = mode === 'interactive';
+  const otpSelected = otpAvailable && allowOtp;
   const [now, setNow] = useState(Date.now);
   const grants = state.siteAccess?.grants ?? [];
   const audit = state.siteAccess?.audit ?? [];
@@ -91,6 +95,7 @@ export function SiteAccessSettings({
                 matchType,
                 mode,
                 durationMinutes: duration === 'permanent' ? null : Number(duration) * 24 * 60,
+                ...(otpSelected ? { allowOtp: true } : {}),
               });
             }}
           >
@@ -168,7 +173,7 @@ export function SiteAccessSettings({
                   <option value="1">{t('siteAccess1Day')}</option>
                   <option value="7">{t('siteAccess7Days')}</option>
                   <option value="30">{t('siteAccess30Days')}</option>
-                  <option value="permanent">{t('siteAccessPermanent')}</option>
+                  {!otpSelected && <option value="permanent">{t('siteAccessPermanent')}</option>}
                 </select>
               </label>
             </div>
@@ -181,6 +186,27 @@ export function SiteAccessSettings({
                     : 'siteAccessInteractiveHint',
               )}
             </p>
+            {otpAvailable && (
+              <div className="site-access-otp">
+                <label className="site-access-default-toggle" htmlFor="site-access-allow-otp">
+                  <input
+                    id="site-access-allow-otp"
+                    type="checkbox"
+                    checked={allowOtp}
+                    disabled={disabled}
+                    aria-describedby="site-access-otp-hint"
+                    onChange={(event) => {
+                      setAllowOtp(event.target.checked);
+                      if (event.target.checked && duration === 'permanent') setDuration('30');
+                    }}
+                  />
+                  <span>{t('siteAccessAllowOtp')}</span>
+                </label>
+                <p id="site-access-otp-hint" className="settings-hint">
+                  {t('siteAccessAllowOtpHint')}
+                </p>
+              </div>
+            )}
             <button
               className="btn btn-primary save-button"
               type="submit"
@@ -205,6 +231,12 @@ export function SiteAccessSettings({
                   {t(matchKey(grant.matchType ?? 'origin'))}
                   {' · '}
                   {t(modeKey(grant.mode))}
+                  {grant.allowOtp && (
+                    <>
+                      {' · '}
+                      <span className="site-access-otp-tag">{t('siteAccessOtpAllowed')}</span>
+                    </>
+                  )}
                   {' · '}
                   {grant.expiresAt === null ? (
                     t('siteAccessPermanent')

@@ -61,6 +61,7 @@ import {
   refreshCdpDiagnostics,
 } from '../../utils/automation/cdp-diagnostics';
 import { safeError, type StartupMark } from '../../utils/diagnostics-schema';
+import { otpSecrets } from '../../utils/otp-secrets';
 import {
   initializeSiteAccess,
   siteAccessState,
@@ -334,7 +335,7 @@ export function startRemoteBackground() {
       refreshCdpDiagnostics();
       publish();
     },
-    () => [config.key],
+    () => [config.key, ...otpSecrets()],
   );
   const shareContext = () => ({
     ...detailed.exportContext(),
@@ -391,7 +392,7 @@ export function startRemoteBackground() {
     emit: (lease, event) => {
       detailed.append(lease.token, 'background', event, lease.context);
     },
-    secrets: () => [config.key],
+    secrets: () => [config.key, ...otpSecrets()],
     incident: (context, reason) => {
       incidents?.trigger(context, 'debugger-detach', reason);
     },
@@ -399,7 +400,7 @@ export function startRemoteBackground() {
   installDetailedRuntime(
     (event) => detailed.append(detailed.state().consent, 'background', event, detailedContext()),
     () => detailed.state().enabled,
-    () => [config.key],
+    () => [config.key, ...otpSecrets()],
   );
   const runtimeEpoch = crypto.randomUUID();
   let resumeReady = false;
@@ -893,7 +894,7 @@ export function startRemoteBackground() {
                   kind: 'error',
                   level: 'error',
                   at: Date.now(),
-                  ...serializeDetail([error], [config.key]),
+                  ...serializeDetail([error], [config.key, ...otpSecrets()]),
                 },
                 { task: diagnosticOperation.task, operation: diagnosticOperation.op },
               );
@@ -2007,7 +2008,13 @@ export function startRemoteBackground() {
           // Stop an in-flight operation before a permission is downgraded.
           idem.cancel();
           await release(true, false, 'consent_changed');
-          await grantSiteAccess(m.origin, m.mode, m.durationMinutes, m.matchType ?? 'origin');
+          await grantSiteAccess(
+            m.origin,
+            m.mode,
+            m.durationMinutes,
+            m.matchType ?? 'origin',
+            m.allowOtp === true,
+          );
           clearPageContexts();
           publish();
           return snapshot();

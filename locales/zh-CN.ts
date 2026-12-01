@@ -48,6 +48,10 @@ export default {
   siteAccessPermanent: '永久',
   siteAccessReadOnlyHint: '允许打开、阅读、截图和滚动。该站点的点击、输入和提交操作均被拦截。',
   siteAccessInteractiveHint: '允许读取和操作该站点，包括敏感页面。密码和验证码保护仍然生效。',
+  siteAccessAllowOtp: '允许 Agent 在该站点填写一次性验证码（OTP）',
+  siteAccessAllowOtpHint:
+    '默认关闭。Agent 只能使用你提供给它的验证码（例如你授权它读取的邮箱中的验证码）填写验证码输入框。密码输入框始终由你本人填写。允许验证码的规则必须设置有效期。',
+  siteAccessOtpAllowed: 'Agent 可填写验证码',
   siteAccessGrant: '添加规则',
   siteAccessGrants: '自定义规则',
   siteAccessEmpty: '尚未添加自定义访问规则。',

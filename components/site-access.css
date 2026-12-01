@@ -203,3 +203,8 @@
 .settings-subpage .site-access-recovery {
   margin: 14px;
 }
+.site-access-otp {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

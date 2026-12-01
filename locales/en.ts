@@ -54,6 +54,10 @@ export default {
     'Allows opening, reading, screenshots and scrolling. Clicks, typing and submissions are blocked throughout this site.',
   siteAccessInteractiveHint:
     'Allows reading and actions on this site, including sensitive pages. Password and verification-code protections still apply.',
+  siteAccessAllowOtp: 'Let the Agent enter one-time codes (OTP) on this site',
+  siteAccessAllowOtpHint:
+    'Off by default. The Agent may fill one-time-code fields only with a code you made available to it, such as in a mailbox you authorized. Password fields always stay with you. OTP rules always expire.',
+  siteAccessOtpAllowed: 'Agent may enter one-time codes',
   siteAccessGrant: 'Add rule',
   siteAccessGrants: 'Custom rules',
   siteAccessEmpty: 'No custom access rules.',

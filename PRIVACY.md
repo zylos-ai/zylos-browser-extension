@@ -68,6 +68,18 @@ typing and submissions; interactive access permits actions, while password/OTP
 field protections remain. Authorized page content can reach your Relay and Agent
 through the usual task observations. Only the local panel can change permissions.
 
+An expiring interactive rule can optionally let the Agent fill one-time-code
+(OTP) fields on that site. It is off by default and only the local panel can turn
+it on; the Agent, Relay and webpages cannot. The extension checks it for the
+field's own frame on every input step. Password fields always remain user-only,
+and the Agent still cannot use key presses in OTP fields. Field values stay
+redacted in page observations. A code the Agent enters is kept only in worker
+memory for up to ten minutes so detailed diagnostics can redact it; it is never
+stored. The access history records an `otp-fill` entry with the origin only.
+Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
+placeholder clearly describe a verification code (or a numeric 4-8 character
+"code" field) are treated as OTP fields. This detection is heuristic.
+
 The extension keeps at most 200 permission/access records for seven days in
 local extension storage. They contain the exact origin (scheme, host and port),
 action, permission identifier, mode, timestamp and allowed/denied decision. They
