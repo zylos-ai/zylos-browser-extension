@@ -447,9 +447,9 @@ export default {
   workspaceSwitchHint: '切换会结束当前会话，之前的 Agent 仍保持授权。',
   workspaceReconnect: '重新连接',
   workspaceDisconnect: '断开连接',
-  workspaceRevoke: '断开并撤销授权',
+  workspaceRevoke: '断开并注销此浏览器',
   workspaceRevokeConfirm:
-    '断开与 {agent} 的连接，并撤销它对这个浏览器的授权？之后重新连接需要再次确认。',
+    '断开与 {agent} 的连接，并注销这个浏览器？注销后这个浏览器的连接凭证立即失效。{agent} 对你账号的授权仍然保留，之后再连接它不需要重新确认。',
   workspacePhasePreparing: '正在准备 Agent…',
   workspacePhaseFailed: '连接失败',
   workspacePhaseKeyRejected: '连接 Key 已失效',

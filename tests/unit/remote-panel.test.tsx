@@ -2256,7 +2256,7 @@ test('connected: compact header chip opens a menu with switch, sign-out and a co
     '切换 Agent',
     '退出登录',
     '断开连接',
-    '断开并撤销授权',
+    '断开并注销此浏览器',
   ]);
   send.mockClear();
   await click('.connection-menu .workspace-disconnect');
@@ -2304,7 +2304,7 @@ test('connected menu shows "name · short id" and renames this browser', async (
     [...container.querySelectorAll('.connection-menu [role="menuitem"]')].map(
       (el) => el.textContent,
     ),
-  ).toEqual(['重命名这个浏览器', '切换 Agent', '退出登录', '断开连接', '断开并撤销授权']);
+  ).toEqual(['重命名这个浏览器', '切换 Agent', '退出登录', '断开连接', '断开并注销此浏览器']);
   await click('.connection-menu .workspace-rename');
   // The form replaces the menu items, pre-filled with the current name.
   expect(container.querySelector('.connection-menu [role="menuitem"]')).toBeNull();
