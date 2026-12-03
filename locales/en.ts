@@ -481,9 +481,9 @@ export default {
   workspaceSwitchHint: 'Switching ends the current session. The previous Agent stays authorized.',
   workspaceReconnect: 'Reconnect',
   workspaceDisconnect: 'Disconnect',
-  workspaceRevoke: 'Disconnect and revoke',
+  workspaceRevoke: 'Disconnect and sign out this browser',
   workspaceRevokeConfirm:
-    'Disconnect from {agent} and revoke its access to this browser? Reconnecting later will ask you to confirm again.',
+    'Disconnect from {agent} and sign out this browser? This browser\'s connection credential stops working right away. {agent} keeps its authorization on your account, so connecting it again later won\'t ask you to confirm.',
   workspacePhasePreparing: 'Preparing the Agent…',
   workspacePhaseFailed: 'Connection failed',
   workspacePhaseKeyRejected: 'Connection key no longer valid',
