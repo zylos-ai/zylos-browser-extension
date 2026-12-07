@@ -246,6 +246,19 @@ export function RemotePanel() {
             </span>
           )}
           <div className="header-tools">
+            {state.configured && state.enabled && screen !== 'connect' && (
+              <button
+                id="pause-agent"
+                type="button"
+                className={`btn header-button pause-button${state.paused ? ' is-paused' : ' btn-ghost'}`}
+                disabled={pending !== null || stopping}
+                aria-pressed={!!state.paused}
+                title={state.paused ? undefined : t('pauseAgentTitle')}
+                onClick={() => void action({ type: 'remote-set-paused', paused: !state.paused })}
+              >
+                {t(state.paused ? 'resumeAgent' : 'pauseAgent')}
+              </button>
+            )}
             {(chatBusy || sending) && (
               <button
                 id="stop-current-task"
@@ -322,6 +335,11 @@ export function RemotePanel() {
           </div>
         </div>
       </header>
+      {state.paused && state.configured && (
+        <div className="paused-notice" role="status">
+          {t('pausedNotice')}
+        </div>
+      )}
       {visibleError && (
         <div className="connection-feedback">
           <p id="error" role="alert">

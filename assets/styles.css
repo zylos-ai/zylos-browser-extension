@@ -2386,3 +2386,19 @@ html[data-theme='zylos'] > body {
     background: currentColor;
   }
 }
+
+/* Pause accepting Agent tasks (OPENM-1727) */
+.pause-button.is-paused {
+  background: var(--warning-bg, #fff4e5);
+  color: var(--warning-fg, #8a4b00);
+  border-color: var(--warning-border, #f0b45c);
+}
+.paused-notice {
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: var(--warning-bg, #fff4e5);
+  color: var(--warning-fg, #8a4b00);
+  border: 1px solid var(--warning-border, #f0b45c);
+}

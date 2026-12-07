@@ -546,6 +546,7 @@ export function startRemoteBackground() {
         );
     }
     state.agentStartEnabled = !!agentStartGrant;
+    state.paused = config.paused;
     state.agentStartExpiresAt = agentStartGrant ? agentStartGrant.expiresAt : undefined;
     state.compatibilityEnabled = config.compatibilityEnabled;
     state.detailedDiagnostics = detailed.state();
@@ -1621,6 +1622,17 @@ export function startRemoteBackground() {
       }
       return;
     }
+    if (
+      config.paused &&
+      ['task.start', 'task.pages', 'task.append', 'agent-decision'].includes(m.method)
+    ) {
+      reply({
+        type: 'error',
+        code: 'BROWSER_PAUSED',
+        message: 'The user paused this browser. Wait for the user to resume it; do not retry.',
+      });
+      return;
+    }
     if (m.method === 'task.start') {
       try {
         const input = taskStartSchema.parse(m.params);
@@ -2271,7 +2283,19 @@ export function startRemoteBackground() {
           await applyConfig(next);
           return snapshot();
         }
+        case 'remote-set-paused': {
+          const next = { ...config, paused: m.paused };
+          // Persist first so a worker restart can never silently resume.
+          await diagnosticStorage('write', () =>
+            chrome.storage.local.set({ [REMOTE_CONFIG_KEY]: next }),
+          );
+          config = next;
+          if (m.paused && (loop.active || agentStartPending)) await stopCurrentTask();
+          publish();
+          return snapshot();
+        }
         case 'remote-chat-send': {
+          if (config.paused) throw new Error('ui.error.browserPausedError');
           if (!state.connected || !loopReady) throw new Error('ui.error.messageNotSent');
           if (completionPending()) throw new Error('ui.error.taskCompletionPending');
           const text = messageText(m.message).trim();
@@ -2420,6 +2444,7 @@ export function startRemoteBackground() {
       'remote-compatibility-set-enabled',
       'remote-save',
       'remote-set-enabled',
+      'remote-set-paused',
       'remote-diagnostics-set-enabled',
       'remote-detailed-set-enabled',
       'remote-detail-share-prepare',

@@ -34,6 +34,8 @@ export const remoteConfigSchema = z.object({
     .default(''),
   enabled: z.boolean().default(true),
   compatibilityEnabled: z.boolean().default(false),
+  // Owner paused accepting Agent work; stays connected. Never auto-resumes.
+  paused: z.boolean().default(false),
 });
 export type RemoteConfig = z.infer<typeof remoteConfigSchema>;
 export const REMOTE_CONFIG_KEY = 'remoteConfig';
@@ -130,6 +132,7 @@ export const remoteStateSchema = z.object({
   detailedDiagnostics: detailStateSchema.optional(),
   diagnosticsEnabled: z.boolean().optional(),
   agentStartEnabled: z.boolean().optional(),
+  paused: z.boolean().optional(),
   /** Grant expiry; null = until turned off. Absent when not granted. */
   agentStartExpiresAt: z.number().nullable().optional(),
   compatibilityEnabled: z.boolean().optional(),
@@ -245,6 +248,7 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remote-state') }).strict(),
   z.object({ type: z.literal('remote-save'), relayUrl: z.string(), key: z.string() }).strict(),
   z.object({ type: z.literal('remote-set-enabled'), enabled: z.boolean() }).strict(),
+  z.object({ type: z.literal('remote-set-paused'), paused: z.boolean() }).strict(),
   z.object({ type: z.literal('workspace-sign-in') }).strict(),
   z.object({ type: z.literal('workspace-sign-out') }).strict(),
   z.object({ type: z.literal('workspace-agents') }).strict(),
