@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-07
+
+### Added
+
+- Pause accepting Agent tasks from the side panel (#62). A pause/play icon
+  button in the header stops the current Agent operation and rejects new Agent
+  tasks while keeping the connection. The paused state persists and never
+  resumes on its own; a single notice explains it.
+
+### Changed
+
+- "Disconnect" menu copy now says it disconnects and signs out this browser
+  (#61).
+
 ## [0.20.0] - 2026-12-01
 
 Requires Chrome 140 or later. Pairs with zylos-browser-remote 0.14.0: resuming
