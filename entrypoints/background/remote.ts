@@ -1629,7 +1629,7 @@ export function startRemoteBackground() {
       reply({
         type: 'error',
         code: 'BROWSER_PAUSED',
-        message: 'The user paused this browser. Wait for the user to resume it; do not retry.',
+        message: 'The user paused accepting tasks in this browser. Wait for the user to resume; do not retry.',
       });
       return;
     }
