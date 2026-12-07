@@ -363,7 +363,7 @@ export default {
   pauseAgent: 'Pause tasks',
   pauseAgentTitle: 'Stop the current task and stop accepting new Agent tasks',
   resumeAgent: 'Resume tasks',
-  pausedNotice: 'Paused accepting tasks. New Agent tasks will be rejected. Click "Resume tasks" to continue.',
+  pausedNotice: 'Paused accepting tasks. New Agent tasks will be rejected. Click ▶ at the top right to resume.',
   browserPausedError: 'Accepting tasks is paused. Click "Resume tasks" to continue.',
   stopTask: 'Stop task',
   stopping: 'Stopping…',

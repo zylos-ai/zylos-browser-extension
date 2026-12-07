@@ -218,7 +218,11 @@ export function RemotePanel() {
   const workspaceAction = (command: RemoteRequest) => void action(command);
   // Back from settings/connect goes to chat once configured; otherwise to the connect view.
   const showBack = settingsOpen || (screen === 'connect' && state.configured);
-  const visibleError = error || state.error;
+  const rawError = error || state.error;
+  // While paused, a send attempt's "paused" error is folded into the single
+  // paused notice (highlighted) instead of a second, duplicate banner.
+  const pausedAttention = !!state.paused && !!rawError && rawError.includes('browserPausedError');
+  const visibleError = pausedAttention ? '' : rawError;
 
   return (
     <div className={`app${connected ? ' connected' : ''}`}>
@@ -250,13 +254,27 @@ export function RemotePanel() {
               <button
                 id="pause-agent"
                 type="button"
-                className={`btn header-button pause-button${state.paused ? ' is-paused' : ' btn-ghost'}`}
+                className={`btn btn-ghost header-button pause-button${state.paused ? ' is-paused' : ''}`}
                 disabled={pending !== null || stopping}
                 aria-pressed={!!state.paused}
-                title={state.paused ? undefined : t('pauseAgentTitle')}
+                aria-label={t(state.paused ? 'resumeAgent' : 'pauseAgent')}
+                title={t(state.paused ? 'resumeAgent' : 'pauseAgentTitle')}
                 onClick={() => void action({ type: 'remote-set-paused', paused: !state.paused })}
               >
-                {t(state.paused ? 'resumeAgent' : 'pauseAgent')}
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  {state.paused ? <path d="M8 5.5v13l10.5-6.5z" /> : <path d="M9 5v14M15 5v14" />}
+                </svg>
+                <span className="sr-only">{t(state.paused ? 'resumeAgent' : 'pauseAgent')}</span>
               </button>
             )}
             {(chatBusy || sending) && (
@@ -336,7 +354,7 @@ export function RemotePanel() {
         </div>
       </header>
       {state.paused && state.configured && (
-        <div className="paused-notice" role="status">
+        <div className={`paused-notice${pausedAttention ? ' is-attention' : ''}`} role="status">
           {t('pausedNotice')}
         </div>
       )}
