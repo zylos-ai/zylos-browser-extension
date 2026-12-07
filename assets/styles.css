@@ -2386,3 +2386,32 @@ html[data-theme='zylos'] > body {
     background: currentColor;
   }
 }
+
+/* Pause accepting Agent tasks (OPENM-1727) */
+.pause-button {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+  justify-content: center;
+}
+.pause-button.is-paused,
+.pause-button.is-paused:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--color-warning) 18%, transparent);
+  color: color-mix(in oklab, var(--color-warning) 55%, var(--color-base-content));
+}
+.paused-notice {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px var(--zylos-sidebar-gutter);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+  background: color-mix(in oklab, var(--color-warning) 12%, var(--color-base-100));
+  color: color-mix(in oklab, var(--color-warning) 45%, var(--color-base-content));
+  border-bottom: 1px solid color-mix(in oklab, var(--color-warning) 30%, transparent);
+}
+.paused-notice.is-attention {
+  background: color-mix(in oklab, var(--color-warning) 22%, var(--color-base-100));
+  font-weight: 500;
+}

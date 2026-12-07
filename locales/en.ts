@@ -360,6 +360,11 @@ export default {
   previewTabClosed: 'The original tab is closed',
   previewView: 'View',
   previewStop: 'Stop',
+  pauseAgent: 'Pause tasks',
+  pauseAgentTitle: 'Stop the current task and stop accepting new Agent tasks',
+  resumeAgent: 'Resume tasks',
+  pausedNotice: 'Paused accepting tasks. New Agent tasks will be rejected. Click ▶ at the top right to resume.',
+  browserPausedError: 'Accepting tasks is paused. Click "Resume tasks" to continue.',
   stopTask: 'Stop task',
   stopping: 'Stopping…',
   agentStopUnconfirmed:
@@ -483,7 +488,7 @@ export default {
   workspaceDisconnect: 'Disconnect',
   workspaceRevoke: 'Disconnect and sign out this browser',
   workspaceRevokeConfirm:
-    'Disconnect from {agent} and sign out this browser? This browser\'s connection credential stops working right away. {agent} keeps its authorization on your account, so connecting it again later won\'t ask you to confirm.',
+    "Disconnect from {agent} and sign out this browser? This browser's connection credential stops working right away. {agent} keeps its authorization on your account, so connecting it again later won't ask you to confirm.",
   workspacePhasePreparing: 'Preparing the Agent…',
   workspacePhaseFailed: 'Connection failed',
   workspacePhaseKeyRejected: 'Connection key no longer valid',

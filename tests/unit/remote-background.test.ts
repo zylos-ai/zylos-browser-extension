@@ -750,6 +750,19 @@ describe('decision transport background', () => {
     expect(await requestStart(ws, startInput, 901)).toMatchObject({ code: 'TASK_START_REVOKED' });
     expect(executor.createTask).toHaveBeenCalledTimes(1);
   });
+  it('pause rejects Agent work while staying connected, persists, and resume restores it', async () => {
+    const ws = await taskStartSetup();
+    expect((await ask({ type: 'remote-set-paused', paused: true })).ok).toBe(true);
+    expect(await state()).toMatchObject({ paused: true, connected: true });
+    expect(chrome.storage.local.set).toHaveBeenCalledWith({
+      remoteConfig: expect.objectContaining({ paused: true }),
+    });
+    expect(await requestStart(ws)).toMatchObject({ type: 'error', code: 'BROWSER_PAUSED' });
+    expect(executor.createTask).not.toHaveBeenCalled();
+    expect((await ask({ type: 'remote-set-paused', paused: false })).ok).toBe(true);
+    expect((await state()).paused).toBe(false);
+    expect(await requestStart(ws, startInput, 902)).not.toMatchObject({ code: 'BROWSER_PAUSED' });
+  });
   it.each([
     { type: 'remote-set-enabled', enabled: false },
     { type: 'remote-save', relayUrl: 'wss://other.example/ext', key: 'b'.repeat(64) },

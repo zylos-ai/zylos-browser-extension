@@ -336,6 +336,11 @@ export default {
   previewTabClosed: '原标签页已关闭，无法查看',
   previewView: '查看',
   previewStop: '停止',
+  pauseAgent: '暂停接收',
+  pauseAgentTitle: '停止当前任务，并暂不接收 Agent 的新任务',
+  resumeAgent: '恢复接收',
+  pausedNotice: '已暂停接收任务，Agent 发来的新任务会被拒绝。点击右上角 ▶ 恢复接收。',
+  browserPausedError: '已暂停接收任务，请先点击「恢复接收」再继续。',
   stopTask: '停止任务',
   stopping: '正在停止…',
   agentStopUnconfirmed:

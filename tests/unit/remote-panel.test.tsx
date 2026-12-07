@@ -2497,6 +2497,7 @@ test('running task header: Stop is prominent, Clear hidden, Settings icon-only, 
   await mount();
   const tools = [...container.querySelectorAll('.header-tools > button')];
   expect(tools.map((b) => b.id || b.className.split(' ').pop())).toEqual([
+    'pause-agent',
     'stop-current-task',
     'is-icon',
   ]);
@@ -2511,4 +2512,32 @@ test('running task header: Stop is prominent, Clear hidden, Settings icon-only, 
   expect(container.querySelector('.clear-chat-button')?.getAttribute('aria-label')).toBe(
     '清空对话',
   );
+});
+
+test('header Pause toggles paused state and shows the paused notice', async () => {
+  state.workspace = workspaceConnected();
+  await mount();
+  expect(container.querySelector('.paused-notice')).toBeNull();
+  await click('#pause-agent');
+  expect(send).toHaveBeenLastCalledWith({ type: 'remote-set-paused', paused: true });
+});
+
+test('paused state shows the notice and Resume', async () => {
+  state = { ...state, workspace: workspaceConnected(), paused: true };
+  await mount();
+  expect(container.querySelector('.paused-notice')).not.toBeNull();
+  expect(container.querySelector('#pause-agent')?.getAttribute('aria-pressed')).toBe('true');
+  await click('#pause-agent');
+  expect(send).toHaveBeenLastCalledWith({ type: 'remote-set-paused', paused: false });
+});
+
+test('paused: send error folds into the single paused notice, Pause is icon-only', async () => {
+  state = { ...state, workspace: workspaceConnected(), paused: true, error: 'ui.error.browserPausedError' };
+  await mount();
+  expect(container.querySelectorAll('.paused-notice')).toHaveLength(1);
+  expect(container.querySelector('.paused-notice')?.classList.contains('is-attention')).toBe(true);
+  expect(container.querySelector('#error')).toBeNull();
+  const btn = container.querySelector('#pause-agent');
+  expect(btn?.querySelector('svg')).not.toBeNull();
+  expect(btn?.getAttribute('aria-label')).toBe('恢复接收');
 });
