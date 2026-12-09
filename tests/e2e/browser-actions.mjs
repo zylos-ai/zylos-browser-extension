@@ -2032,6 +2032,44 @@ try {
     },
   );
   await check(
+    'close-tab closes only tabs created by this task and leaves the Agent able to reply',
+    async () => {
+      const existing = await previewPanel(
+        `chrome.tabs.create({url:${JSON.stringify(url + 'loop')},active:true})`,
+      );
+      await eventually(
+        async () => (await previewPanel(`chrome.tabs.get(${existing.id})`)).status === 'complete',
+      );
+      let request = await askLoop('Close the task work tabs', existing);
+      const act = async (method, params) => {
+        await decision(request, { kind: 'actions', actions: [{ method, params }] });
+        request = await nextRound(request);
+        return request.request.execution;
+      };
+      let execution = await act('open', { url: url + 'loop?first' });
+      const first = execution.observation.target.id;
+      assert.ok(request.request.execution.tools.some(({ name }) => name === 'close-tab'));
+      execution = await act('new-tab', { url: url + 'loop?second' });
+      const second = execution.observation.target.id;
+      assert.notEqual(second, first);
+      execution = await act('close-tab', { tabId: existing.id });
+      assert.equal(execution.results[0].error.code, 'TAB_NOT_GRANTED');
+      assert.ok(await previewPanel(`chrome.tabs.get(${existing.id})`));
+      execution = await act('close-tab', { tabId: second });
+      assert.equal(execution.results[0].result.closed, true);
+      assert.equal(execution.observation.target.id, first);
+      assert.equal(
+        await previewPanel(`chrome.tabs.get(${second}).then(()=>true,()=>false)`),
+        false,
+      );
+      execution = await act('close-tab', { tabId: first });
+      assert.equal(execution.results[0].result.controlEnded, true);
+      assert.equal(await previewPanel(`chrome.tabs.get(${first}).then(()=>true,()=>false)`), false);
+      await finishLoop(request, 'Both task tabs are closed; the original tab is still open.');
+      assert.ok(await previewPanel(`chrome.tabs.get(${existing.id})`));
+    },
+  );
+  await check(
     'extension loop edits forms and reads state while retaining the original page group',
     async () => {
       const tab = await previewPanel(

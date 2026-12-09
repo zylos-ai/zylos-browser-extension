@@ -71,6 +71,10 @@ page, select `use-current-tab` with the exact message contextId; do not reopen
 its URL. That page stays the target if the owner switches foreground tabs.
 For a request to open another site, use open. Use new-tab to retain a selected
 page. Only task tabs and the message's explicitly captured page are available.
+When the owner asks to close a tab, use close-tab with the observed tabId of a
+current-task tab marked closable. Borrowed pages and adopted popups are not
+closable. Closing the last task tab ends page control, and the task can still
+respond.
 
 Every actions response is validated in full before input. Up to five actions are
 allowed, but only already-known form edits (fill/type/check/select) or one initial

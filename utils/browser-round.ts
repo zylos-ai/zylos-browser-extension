@@ -52,11 +52,13 @@ export async function runBrowserRound(
 ): Promise<RoundResult> {
   let startLoss = controlLossRevision();
   const hadControl = expectedControl || !!currentControl();
+  let closedLastTaskTab = false;
   const results: ControlInterruption['results'] = actions.map(({ method }) => ({
     method,
     outcome: 'not-executed',
   }));
-  const lost = () => controlLossRevision() !== startLoss || (hadControl && !currentControl());
+  const lost = () =>
+    controlLossRevision() !== startLoss || (hadControl && !currentControl() && !closedLastTaskTab);
   const guarded: Call = async (method, params, id, timeoutMs) => {
     await beforeOperation();
     assertActive();
@@ -93,6 +95,11 @@ export async function runBrowserRound(
       restoreRecoveredRefs(refsIn(actions.slice(index + 1)));
     }
     if (index >= 0) results[index]!.outcome = 'completed';
+    if (
+      method === 'close-tab' &&
+      (value as { controlEnded?: boolean } | undefined)?.controlEnded === true
+    )
+      closedLastTaskTab = true;
     if (lost()) throw Object.assign(new Error('Control lost'), { code: 'STOPPED' });
     return value;
   };

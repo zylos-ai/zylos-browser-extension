@@ -82,6 +82,7 @@ async function fixture() {
       onRemoved: event(),
     },
     tabGroups: {
+      onRemoved: event(),
       update: async (id, props) => {
         if (!groups.has(id)) throw new Error('No group');
         Object.assign(groups.get(id), props);
@@ -657,6 +658,84 @@ test('borrowed target stays pinned across focus changes, and only newly created 
   assert.ok(s.tabs.has(1) && s.tabs.has(2));
   assert.equal(s.tabs.get(1).groupId, -1);
   assert.equal(s.tabs.has(next.tabId), false);
+});
+
+test('close-tab is advertised and closes an extension-created tab without closing a borrowed tab', async () => {
+  const s = await fixture();
+  const { loopActionSchema, loopMethods } = await import('../../utils/browser-loop');
+  const { describeTools } = await import('../../utils/tool-catalog');
+  const tool = describeTools(loopMethods).tools.find(({ name }) => name === 'close-tab');
+  assert.deepEqual(tool.parameters.required, ['tabId']);
+  assert.equal(loopActionSchema.safeParse({ method: 'close-tab', params: {} }).success, false);
+  await s.executor.useExistingTab({ tabId: 1, windowId: 1, url: s.tabs.get(1).url }, () => {});
+  const owned = await s.command({ op: 'new-tab', url: 'https://example.com/owned' });
+  const { tabs } = await s.command({ op: 'tabs' });
+  assert.deepEqual(
+    tabs.map(({ id, closable }) => [id, closable]),
+    [
+      [1, false],
+      [owned.tabId, true],
+    ],
+  );
+  for (const tabId of [1, 2]) {
+    await assert.rejects(
+      s.command({ op: 'close-tab', tabId }),
+      (e) => e.code === 'TAB_NOT_GRANTED',
+    );
+  }
+  const remove = chrome.tabs.remove;
+  chrome.tabs.remove = async (tabId) => {
+    assert.equal(s.attached.has(tabId), false, 'selected tab was detached before removal');
+    const groupId = s.tabs.get(tabId).groupId;
+    await remove(tabId);
+    chrome.tabs.onRemoved.emit(tabId);
+    if (!s.groups.has(groupId)) chrome.tabGroups.onRemoved.emit({ id: groupId });
+  };
+  assert.deepEqual(await s.command({ op: 'close-tab', tabId: owned.tabId }), {
+    closed: true,
+    tabId: owned.tabId,
+    selectedTabId: 1,
+  });
+  assert.deepEqual([...s.tabs.keys()], [1, 2]);
+  assert.equal(s.executor.currentGrant().id, 1);
+});
+
+test('close-tab refuses a tab moved out of the group and reports closing the last task tab', async () => {
+  const s = await fixture();
+  await s.start();
+  const original = s.executor.currentControl().tabId;
+  const moved = await s.command({ op: 'new-tab', url: 'https://example.com/moved' });
+  await s.command({ op: 'switch-tab', tabId: original });
+  s.tabs.get(moved.tabId).groupId = -1;
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: moved.tabId }),
+    (e) => e.code === 'TAB_NOT_GRANTED',
+  );
+  const remove = chrome.tabs.remove;
+  chrome.tabs.remove = async (tabId) => {
+    const groupId = s.tabs.get(tabId).groupId;
+    await remove(tabId);
+    chrome.tabs.onRemoved.emit(tabId);
+    chrome.tabGroups.onRemoved.emit({ id: groupId });
+  };
+  const { runBrowserRound } = await import('../../utils/browser-round');
+  const result = await runBrowserRound(
+    [{ method: 'close-tab', params: { tabId: original } }],
+    (op, params) => s.command({ op, ...params }),
+    () => {},
+    'close-last',
+  );
+  assert.equal(result.mode, 'reading');
+  assert.equal(result.failed, false);
+  assert.deepEqual(result.results, [
+    {
+      method: 'close-tab',
+      status: 'success',
+      result: { closed: true, tabId: original, controlEnded: true },
+    },
+  ]);
+  assert.equal(s.executor.currentControl(), null);
+  assert.deepEqual([...s.tabs.keys()], [1, 2, moved.tabId]);
 });
 
 test('borrowed selection reports a closed or moved page distinctly and opens nothing', async () => {

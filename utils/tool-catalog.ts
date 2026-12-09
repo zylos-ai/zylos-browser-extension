@@ -112,6 +112,13 @@ export const toolHelp = {
     description:
       'Select a task tab as the automation target using its actual tabId; does not steal foreground focus.',
   },
+  'close-tab': {
+    description:
+      'Close a tab opened by the current task, using its actual tabId from the task tab list.',
+    constraints: [
+      'Only tabs marked closable may be closed. Borrowed pages, adopted popups and tabs moved out of the task group cannot be closed. Closing the selected tab selects a remaining task tab, if there is one.',
+    ],
+  },
   tabs: {
     description:
       'List task-owned tabs, the borrowed page if any, and the selected automation target.',

@@ -79,6 +79,33 @@ export async function recordTask(
     await save();
   });
 }
+export async function closeTaskTab(taskId: string, tabId: number, beforeRemove: () => void) {
+  await serial(async () => {
+    await load();
+    const record = records.get(taskId);
+    const entry = record?.tabs.find((tab) => tab.id === tabId);
+    const denied = () =>
+      Object.assign(new Error('Only a tab owned by the current task can be closed'), {
+        code: 'TAB_NOT_GRANTED',
+      });
+    if (!record || record.pending || record.browser !== browser || !entry?.owned || entry.keep)
+      throw denied();
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (
+      !tab ||
+      tab.incognito ||
+      tab.windowId !== record.windowId ||
+      record.groupId === null ||
+      tab.groupId !== record.groupId
+    )
+      throw denied();
+    beforeRemove();
+    await chrome.tabs.remove(tabId);
+    record.tabs = record.tabs.filter((tab) => tab.id !== tabId);
+    // An older journal can still be recovered safely: cleanup skips missing tabs.
+    await save().catch(() => {});
+  });
+}
 export async function cleanupTask(taskId: string, keep: number[] = [], recovery = false) {
   return serial(async () => {
     await load();

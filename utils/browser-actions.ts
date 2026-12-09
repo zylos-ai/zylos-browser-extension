@@ -26,6 +26,7 @@ const IDEMPOTENT_METHODS = new Set<BrowserMethod>([
   'open',
   'new-tab',
   'switch-tab',
+  'close-tab',
   'click',
   'hover',
   'double-click',

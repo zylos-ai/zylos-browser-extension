@@ -25,7 +25,7 @@ import {
   recordSiteAccess,
 } from '../site-access';
 import { cursorExpression } from './cursor';
-import { cleanupTask, recordTask } from './task-lifecycle';
+import { cleanupTask, closeTaskTab, recordTask } from './task-lifecycle';
 import { DeadlineExceeded, drainWithin, withDeadline } from '../deadline';
 import { PointerMotion } from './pointer-motion';
 import { assertPointPermissions, hitTestPoint } from './point-permissions';
@@ -466,6 +466,8 @@ function forgetGroup(session: Scope, groupId: number) {
   if (control !== session || session.groupId !== groupId) return;
   recordGroupDiagnostic('removed');
   session.groupId = null;
+  // A deliberate close of the last task tab releases control after its receipt.
+  if (!session.tabIds.length) return;
   if (session.tabId !== session.borrowedTabId) {
     void release(true, false, 'tab_scope_changed').catch(() => {});
     return;
@@ -2165,8 +2167,65 @@ async function executeInternal(
           title: (t.title || '').slice(0, 500),
           active: t.active,
           selected: t.id === session.tabId,
+          closable: t.id !== session.borrowedTabId && !popupSources.has(t.id!),
         })),
     };
+  }
+  if (command.op === 'close-tab') {
+    const { tabId } = command;
+    checkSession();
+    // An adopted popup may also have been opened by the user from the same page.
+    if (
+      !session.tabIds.includes(tabId) ||
+      tabId === session.borrowedTabId ||
+      popupSources.has(tabId)
+    )
+      fail('TAB_NOT_GRANTED', '只能关闭当前任务自己打开的标签页');
+    const selected = tabId === session.tabId;
+    let replacement: number | undefined;
+    const staleTabs = new Set<number>();
+    if (selected) {
+      const knownTabs = [...session.tabIds];
+      const tabs = await chrome.tabs.query({ windowId: session.windowId });
+      checkSession();
+      const candidates = tabs.filter((tab) => tab.id !== tabId && inScope(tab, session));
+      for (const id of knownTabs)
+        if (id !== tabId && !candidates.some((tab) => tab.id === id)) staleTabs.add(id);
+      replacement = (candidates.find(inspectable) ?? candidates[0])?.id;
+      await serial(async () => {
+        checkSession();
+        await detachCurrent(true);
+      });
+    }
+    let removing = false;
+    try {
+      await closeTaskTab(session.sessionId, tabId, () => {
+        checkSession();
+        if (!session.tabIds.includes(tabId)) fail('TAB_NOT_GRANTED');
+        if (replacement !== undefined && !session.tabIds.includes(replacement))
+          fail('TAB_NOT_GRANTED');
+        const remaining = session.tabIds.filter((id) => id !== tabId && !staleTabs.has(id));
+        if (selected && replacement === undefined && remaining.length) fail('PAGE_CHANGED');
+        session.tabIds = remaining;
+        if (replacement !== undefined) session.tabId = replacement;
+        removing = true;
+      });
+    } catch (error) {
+      if (control === session && removing) {
+        session.tabIds.push(tabId);
+        if (selected) session.tabId = tabId;
+      }
+      if (control === session && selected) await syncTarget().catch(() => {});
+      throw error;
+    }
+    if (control !== session) return { closed: true, tabId };
+    if (selected && replacement === undefined) {
+      await release(true, false, 'finalize');
+      return { closed: true, tabId, controlEnded: true };
+    }
+    if (selected) await syncTarget();
+    publish();
+    return { closed: true, tabId, selectedTabId: session.tabId };
   }
   if (command.op === 'dialog') {
     checkSession();

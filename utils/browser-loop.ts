@@ -64,6 +64,7 @@ export const loopMethods = [
   'open',
   'new-tab',
   'switch-tab',
+  'close-tab',
   'click',
   'hover',
   'double-click',

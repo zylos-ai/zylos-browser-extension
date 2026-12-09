@@ -65,6 +65,7 @@ export const diagnosticMethod = z.enum([
   'open',
   'new-tab',
   'switch-tab',
+  'close-tab',
   'tabs',
   'snapshot',
   'observe',
