@@ -458,24 +458,24 @@ test('work tab stays the target when user focus changes and never navigates a pe
     false,
   );
   assert.deepEqual(
-    (await s.command({ op: 'tabs' })).tabs.map((t) => t.id),
+    (await s.command({ op: 'tabs', scope: 'task' })).tabs.map((t) => t.id),
     [c.tabId],
   );
   await s.executor.release();
 });
 
-test('group membership alone never grants access; moving the target out revokes control', async () => {
+test('group membership alone never selects a tab; moving the target out revokes control', async () => {
   const s = await fixture();
   await s.start();
   const c = s.executor.currentControl();
   s.tabs.get(2).groupId = c.groupId;
   chrome.tabs.onUpdated.emit(2, { groupId: c.groupId }, s.tabs.get(2));
   assert.deepEqual(
-    (await s.command({ op: 'tabs' })).tabs.map((t) => t.id),
+    (await s.command({ op: 'tabs', scope: 'task' })).tabs.map((t) => t.id),
     [c.tabId],
   );
   await assert.rejects(
-    s.command({ op: 'switch-tab', tabId: 2 }),
+    s.command({ op: 'switch-tab', tabId: 999 }),
     (e) => e.code === 'TAB_NOT_GRANTED',
   );
   s.tabs.get(c.tabId).groupId = -1;
@@ -660,7 +660,7 @@ test('borrowed target stays pinned across focus changes, and only newly created 
   assert.equal(s.tabs.has(next.tabId), false);
 });
 
-test('close-tab is advertised and closes an extension-created tab without closing a borrowed tab', async () => {
+test('close-tab lists and closes user tabs as well as tabs created by the task', async () => {
   const s = await fixture();
   const { loopActionSchema, loopMethods } = await import('../../utils/browser-loop');
   const { describeTools } = await import('../../utils/tool-catalog');
@@ -673,16 +673,17 @@ test('close-tab is advertised and closes an extension-created tab without closin
   assert.deepEqual(
     tabs.map(({ id, closable }) => [id, closable]),
     [
-      [1, false],
+      [1, true],
+      [2, true],
       [owned.tabId, true],
     ],
   );
-  for (const tabId of [1, 2]) {
-    await assert.rejects(
-      s.command({ op: 'close-tab', tabId }),
-      (e) => e.code === 'TAB_NOT_GRANTED',
-    );
-  }
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: 999 }),
+    (e) => e.code === 'TAB_NOT_GRANTED',
+  );
+  assert.equal((await s.command({ op: 'close-tab', tabId: 2 })).closed, true);
+  assert.equal(s.tabs.has(2), false);
   const remove = chrome.tabs.remove;
   chrome.tabs.remove = async (tabId) => {
     assert.equal(s.attached.has(tabId), false, 'selected tab was detached before removal');
@@ -696,21 +697,20 @@ test('close-tab is advertised and closes an extension-created tab without closin
     tabId: owned.tabId,
     selectedTabId: 1,
   });
-  assert.deepEqual([...s.tabs.keys()], [1, 2]);
+  assert.deepEqual([...s.tabs.keys()], [1]);
   assert.equal(s.executor.currentGrant().id, 1);
+  assert.equal((await s.command({ op: 'close-tab', tabId: 1 })).controlEnded, true);
+  assert.equal(s.tabs.size, 0);
 });
 
-test('close-tab refuses a tab moved out of the group and reports closing the last task tab', async () => {
+test('close-tab accepts a moved tab explicitly and reports closing the last task tab', async () => {
   const s = await fixture();
   await s.start();
   const original = s.executor.currentControl().tabId;
   const moved = await s.command({ op: 'new-tab', url: 'https://example.com/moved' });
   await s.command({ op: 'switch-tab', tabId: original });
   s.tabs.get(moved.tabId).groupId = -1;
-  await assert.rejects(
-    s.command({ op: 'close-tab', tabId: moved.tabId }),
-    (e) => e.code === 'TAB_NOT_GRANTED',
-  );
+  assert.equal((await s.command({ op: 'close-tab', tabId: moved.tabId })).closed, true);
   const remove = chrome.tabs.remove;
   chrome.tabs.remove = async (tabId) => {
     const groupId = s.tabs.get(tabId).groupId;
@@ -735,7 +735,7 @@ test('close-tab refuses a tab moved out of the group and reports closing the las
     },
   ]);
   assert.equal(s.executor.currentControl(), null);
-  assert.deepEqual([...s.tabs.keys()], [1, 2, moved.tabId]);
+  assert.deepEqual([...s.tabs.keys()], [1, 2]);
 });
 
 test('borrowed selection reports a closed or moved page distinctly and opens nothing', async () => {

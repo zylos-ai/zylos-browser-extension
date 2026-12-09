@@ -79,30 +79,19 @@ export async function recordTask(
     await save();
   });
 }
-export async function closeTaskTab(taskId: string, tabId: number, beforeRemove: () => void) {
+/** Serialize explicit closes with task cleanup so the two paths cannot race. */
+export async function closeBrowserTab(
+  taskId: string | undefined,
+  tabId: number,
+  remove: () => Promise<void>,
+) {
   await serial(async () => {
     await load();
-    const record = records.get(taskId);
-    const entry = record?.tabs.find((tab) => tab.id === tabId);
-    const denied = () =>
-      Object.assign(new Error('Only a tab owned by the current task can be closed'), {
-        code: 'TAB_NOT_GRANTED',
-      });
-    if (!record || record.pending || record.browser !== browser || !entry?.owned || entry.keep)
-      throw denied();
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (
-      !tab ||
-      tab.incognito ||
-      tab.windowId !== record.windowId ||
-      record.groupId === null ||
-      tab.groupId !== record.groupId
-    )
-      throw denied();
-    beforeRemove();
-    await chrome.tabs.remove(tabId);
+    await remove();
+    const record = taskId === undefined ? undefined : records.get(taskId);
+    if (!record?.tabs.some((tab) => tab.id === tabId)) return;
     record.tabs = record.tabs.filter((tab) => tab.id !== tabId);
-    // An older journal can still be recovered safely: cleanup skips missing tabs.
+    // Recovery also skips missing tabs if updating the journal fails.
     await save().catch(() => {});
   });
 }

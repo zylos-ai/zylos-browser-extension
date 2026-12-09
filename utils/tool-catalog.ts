@@ -110,18 +110,18 @@ export const toolHelp = {
   'new-tab': { description: 'Open another tab in the current task group (maximum 8 tabs).' },
   'switch-tab': {
     description:
-      'Select a task tab as the automation target using its actual tabId; does not steal foreground focus.',
+      'Select an existing browser tab for automation using its observed tabId. Does not change foreground focus. Site permissions apply.',
   },
   'close-tab': {
     description:
-      'Close a tab opened by the current task, using its actual tabId from the task tab list.',
+      'Close an ordinary browser tab using its observed tabId when requested by the owner.',
     constraints: [
-      'Only tabs marked closable may be closed. Borrowed pages, adopted popups and tabs moved out of the task group cannot be closed. Closing the selected tab selects a remaining task tab, if there is one.',
+      'Use only tab IDs returned by tabs and marked closable. Closing the selected tab selects a remaining task tab, if available.',
     ],
   },
   tabs: {
     description:
-      'List task-owned tabs, the borrowed page if any, and the selected automation target.',
+      'List ordinary tabs across the connected browser profile. Use scope: task to list only the current task tabs. Continue with nextOffset when provided. Restricted tabs omit the URL and title.',
   },
   frames: { description: 'List permitted frame IDs and URLs for scoped element queries.' },
   snapshot: {

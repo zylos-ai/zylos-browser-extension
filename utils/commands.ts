@@ -23,7 +23,13 @@ export const actionParams = {
   pause: z.object({}).strict(),
   finish: z.object({}).strict(),
   stop: z.object({}).strict(),
-  tabs: z.object({}).strict(),
+  tabs: z
+    .object({
+      scope: z.literal('task').optional(),
+      offset: z.number().int().nonnegative().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
   frames: z.object({}).strict(),
   snapshot: z
     .object({ interactive: z.boolean().default(false), viewport: z.boolean().default(true) })

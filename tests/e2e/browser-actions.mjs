@@ -480,7 +480,7 @@ try {
     assert.equal((await panelState()).task, null);
   };
   await check(
-    'current site access: permanent shortcuts, policy suggestions and tab switch',
+    'current site access: short- and long-term shortcuts, policy suggestions and tab switch',
     async () => {
       const billing = url + 'billing';
       const other = url.replace('127.0.0.1', 'localhost');
@@ -502,15 +502,34 @@ try {
         previewPanel(`chrome.runtime.sendMessage(${JSON.stringify(message)})`);
       const grantFor = async () =>
         (await panelState()).siteAccess.grants.find((rule) => rule.origin === origin(billing));
-      const saveMode = async (mode) => {
+      const saveMode = async (mode, currentDuration) => {
+        if (currentDuration !== undefined)
+          await eventually(() =>
+            previewPanel(`document.querySelector('${section}')?.dataset.restricted === 'false'`),
+          );
         await panelClick(section + '-summary button');
+        const durationSelector = section + '-form select';
+        if (currentDuration !== undefined)
+          assert.equal(
+            await eventually(() =>
+              previewPanel(`document.querySelectorAll('${durationSelector}')[1]?.value`),
+            ),
+            currentDuration,
+          );
         await previewPanel(`(() => {
         const select = document.querySelector('${section}-form select');
         select.value = ${JSON.stringify(mode)};
         select.dispatchEvent(new Event('change', { bubbles: true }));
       })()`);
+        if (mode === 'denied')
+          await eventually(() =>
+            previewPanel(`document.querySelectorAll('${durationSelector}').length === 1`),
+          );
         await panelClick(section + '-form button[type=submit]');
-        await eventually(async () => (await grantFor())?.mode === mode);
+        await eventually(async () => {
+          const grant = await grantFor();
+          return grant?.mode === mode && (mode !== 'denied' || grant.expiresAt === null);
+        });
         await eventually(
           async () => !(await previewPanel(`!!document.querySelector('${section}-form')`)),
         );
@@ -540,16 +559,31 @@ try {
         await eventually(async () => !(await panelState()).chatBusy);
         assert.equal(await grantFor(), undefined);
 
-        const clickQuickGrant = async (position, mode) => {
-          await panelClick(section + `-quick button:nth-child(${position})`);
+        const clickQuickGrant = async (position, mode, durationMinutes) => {
+          const selector = section + `-quick button:nth-child(${position})`;
+          await eventually(() =>
+            previewPanel(`document.querySelector(${JSON.stringify(selector)})?.disabled === false`),
+          );
+          await panelClick(selector);
           const grant = await eventually(async () => {
             const rule = await grantFor();
             return rule?.mode === mode && rule;
           });
-          assert.equal(grant.expiresAt, null);
+          const expectedExpiry =
+            durationMinutes === null ? null : grant.createdAt + durationMinutes * 60_000;
+          assert.equal(grant.expiresAt, expectedExpiry);
         };
+        assert.equal(
+          await previewPanel(`document.querySelectorAll('${section}-quick button').length`),
+          4,
+        );
+        await clickQuickGrant(2, 'read-only', null);
+        await saveMode('denied', 'permanent');
+        await clickQuickGrant(3, 'interactive', 1440);
+        await saveMode('denied', '1440');
+
         const beforeReadGrant = chatMessages.length;
-        await clickQuickGrant(1, 'read-only');
+        await clickQuickGrant(1, 'read-only', 1440);
         await eventually(async () => (await access()) !== blocked);
         assert.equal(chatMessages.length, beforeReadGrant, 'saving rules does not replay a task');
 
@@ -584,7 +618,7 @@ try {
           async () => (await panelState()).siteAccessSuggestion?.mode === 'interactive',
         );
         await eventually(() =>
-          previewPanel(`document.querySelectorAll('${section}-quick button').length === 1`),
+          previewPanel(`document.querySelectorAll('${section}-quick button').length === 2`),
         );
         await decision(editTask, {
           kind: 'blocked',
@@ -593,10 +627,10 @@ try {
         await eventually(async () => !(await panelState()).chatBusy);
         assert.equal((await grantFor()).mode, 'read-only');
         const beforeActionGrant = chatMessages.length;
-        await clickQuickGrant(1, 'interactive');
+        await clickQuickGrant(2, 'interactive', null);
         assert.equal(chatMessages.length, beforeActionGrant, 'saving rules does not replay a task');
 
-        await saveMode('denied');
+        await saveMode('denied', 'permanent');
         await eventually(async () => (await access()) === blocked);
         const { grants } = (await panelState()).siteAccess;
         assert.equal(grants.filter((rule) => rule.origin === origin(billing)).length, 1);
@@ -2032,41 +2066,81 @@ try {
     },
   );
   await check(
-    'close-tab closes only tabs created by this task and leaves the Agent able to reply',
+    'Agent lists, operates and closes ordinary tabs across windows and tasks',
     async () => {
-      const existing = await previewPanel(
-        `chrome.tabs.create({url:${JSON.stringify(url + 'loop')},active:true})`,
+      const makeTab = (address) =>
+        previewPanel(`chrome.tabs.create({url:${JSON.stringify(address)}, active:true})`);
+      const pageExists = (id) =>
+        previewPanel(`chrome.tabs.get(${id}).then(() => true, () => false)`);
+      const existing = await makeTab(url);
+      const restricted = await makeTab(url + 'billing');
+      const internal = await makeTab('chrome://version');
+      const otherWindow = await previewPanel(
+        `chrome.windows.create({url:${JSON.stringify(url + 'loop?other-window')},focused:false})`,
       );
-      await eventually(
-        async () => (await previewPanel(`chrome.tabs.get(${existing.id})`)).status === 'complete',
-      );
-      let request = await askLoop('Close the task work tabs', existing);
-      const act = async (method, params) => {
+      const [other] = await previewPanel(`chrome.tabs.query({windowId:${otherWindow.id}})`);
+      const loaded = (id) =>
+        eventually(
+          async () => (await previewPanel(`chrome.tabs.get(${id})`)).status === 'complete',
+        );
+      await Promise.all([existing, restricted, internal, other].map(({ id }) => loaded(id)));
+      let request = await askLoop('Open a task tab and leave it open', existing);
+      const act = async (method, params = {}) => {
         await decision(request, { kind: 'actions', actions: [{ method, params }] });
         request = await nextRound(request);
         return request.request.execution;
       };
-      let execution = await act('open', { url: url + 'loop?first' });
-      const first = execution.observation.target.id;
+      const historical = (await act('open', { url: url + 'loop?retained' })).observation.target.id;
+      await finishLoop(request, 'I left the task tab open.');
+      assert.equal(await pageExists(historical), true);
+
+      request = await askLoop('Manage these existing tabs', existing);
       assert.ok(request.request.execution.tools.some(({ name }) => name === 'close-tab'));
-      execution = await act('new-tab', { url: url + 'loop?second' });
-      const second = execution.observation.target.id;
-      assert.notEqual(second, first);
-      execution = await act('close-tab', { tabId: existing.id });
-      assert.equal(execution.results[0].error.code, 'TAB_NOT_GRANTED');
-      assert.ok(await previewPanel(`chrome.tabs.get(${existing.id})`));
-      execution = await act('close-tab', { tabId: second });
-      assert.equal(execution.results[0].result.closed, true);
-      assert.equal(execution.observation.target.id, first);
+      let execution = await act('tabs');
+      const tabs = execution.results[0].result.tabs;
+      for (const id of [existing.id, other.id, historical, restricted.id])
+        assert.equal(tabs.find((tab) => tab.id === id)?.closable, true);
+      const blocked = tabs.find((tab) => tab.id === restricted.id);
+      assert.equal(blocked.restricted, true);
+      assert.equal(blocked.url, undefined);
+      assert.equal(blocked.title, undefined);
       assert.equal(
-        await previewPanel(`chrome.tabs.get(${second}).then(()=>true,()=>false)`),
-        false,
+        tabs.find((tab) => tab.id === internal.id),
+        undefined,
       );
-      execution = await act('close-tab', { tabId: first });
+      execution = await act('switch-tab', { tabId: restricted.id });
+      assert.equal(execution.failed, true);
+      assert.equal(execution.mode, 'reading');
+      execution = await act('close-tab', { tabId: internal.id });
+      assert.equal(execution.results[0].error.code, 'TAB_NOT_GRANTED');
+      assert.equal(await pageExists(internal.id), true);
+
+      // Close a retained prior task tab without starting a new page session.
+      execution = await act('close-tab', { tabId: historical });
+      assert.equal(execution.mode, 'reading');
+      assert.equal(execution.results[0].result.closed, true);
+      assert.equal(await pageExists(historical), false);
+
+      execution = await act('switch-tab', { tabId: other.id });
+      assert.equal(execution.observation.target.id, other.id);
+      assert.equal(execution.observation.target.windowId, otherWindow.id);
+      execution = await act('switch-tab', { tabId: existing.id });
+      assert.equal(execution.observation.target.id, existing.id);
+      const field = (await act('find', { selector: '#input' })).observation.page.matches[0].ref;
+      execution = await act('fill', { ref: field, text: 'Updated from the existing user tab' });
+      assert.equal(execution.failed, false);
+      execution = await act('close-tab', { tabId: other.id });
+      assert.equal(execution.results[0].result.closed, true);
+      assert.equal(await pageExists(other.id), false);
+      assert.equal(execution.observation.target.id, existing.id);
+      execution = await act('close-tab', { tabId: restricted.id });
+      assert.equal(execution.results[0].result.closed, true);
+      assert.equal(await pageExists(restricted.id), false);
+      execution = await act('close-tab', { tabId: existing.id });
       assert.equal(execution.results[0].result.controlEnded, true);
-      assert.equal(await previewPanel(`chrome.tabs.get(${first}).then(()=>true,()=>false)`), false);
-      await finishLoop(request, 'Both task tabs are closed; the original tab is still open.');
-      assert.ok(await previewPanel(`chrome.tabs.get(${existing.id})`));
+      assert.equal(await pageExists(existing.id), false);
+      await finishLoop(request, 'The requested tabs are closed.');
+      await previewPanel(`chrome.tabs.remove(${internal.id})`);
     },
   );
   await check(

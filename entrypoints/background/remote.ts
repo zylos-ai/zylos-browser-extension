@@ -78,6 +78,7 @@ import {
   initializeSiteAccess,
   siteAccessState,
   siteAccessMode,
+  siteAccessSetting,
   siteAccessRevision,
   SiteAccessDenied,
   grantSiteAccess,
@@ -2169,14 +2170,21 @@ export function startRemoteBackground() {
           )
             return null;
           const { url, ...target } = page;
-          return { target: { ...target, connection }, mode: siteAccessMode(url) };
+          return { target: { ...target, connection }, ...siteAccessSetting(url) };
         }
         case 'remote-current-site-grant': {
           const check = () => assertCurrentSite(m.target);
           await check();
           idem.cancel();
           await release(true, false, 'consent_changed');
-          await grantSiteAccess(m.target.origin, m.mode, m.durationMinutes, 'origin', false, check);
+          await grantSiteAccess(
+            m.target.origin,
+            m.mode,
+            m.mode === 'denied' ? null : m.durationMinutes,
+            'origin',
+            false,
+            check,
+          );
           state.siteAccessSuggestion = undefined;
           clearPageContexts();
           publish();

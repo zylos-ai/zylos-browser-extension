@@ -70,11 +70,13 @@ For interaction, lazy-loading scrolls or necessary advanced observations on this
 page, select `use-current-tab` with the exact message contextId; do not reopen
 its URL. That page stays the target if the owner switches foreground tabs.
 For a request to open another site, use open. Use new-tab to retain a selected
-page. Only task tabs and the message's explicitly captured page are available.
+page. For an existing tab elsewhere in the connected browser, use tabs to find
+its observed tabId, then switch-tab. Selecting an existing tab preserves its
+window and group and keeps site permissions in effect.
 When the owner asks to close a tab, use close-tab with the observed tabId of a
-current-task tab marked closable. Borrowed pages and adopted popups are not
-closable. Closing the last task tab ends page control, and the task can still
-respond.
+matching tab marked closable. If the requested target is ambiguous, ask which
+tab to close. Closing the last selected task tab ends page control, and the
+task can still respond.
 
 Every actions response is validated in full before input. Up to five actions are
 allowed, but only already-known form edits (fill/type/check/select) or one initial

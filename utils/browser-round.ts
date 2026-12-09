@@ -178,7 +178,8 @@ export async function runBrowserRound(
       (result.mode === 'reading' &&
         results.some(
           (r) =>
-            r.outcome === 'completed' && ['open', 'use-current-tab', 'new-tab'].includes(r.method),
+            r.outcome === 'completed' &&
+            ['open', 'use-current-tab', 'new-tab', 'switch-tab'].includes(r.method),
         ))
     )
       throw Object.assign(new Error('Control lost'), { code: 'STOPPED' });
@@ -474,7 +475,7 @@ async function executeRound(
   // find/inspect refs remain valid: do not clear them with a redundant snapshot.
   if (observation === undefined) observation = await readSnapshot();
   assertActive();
-  const tabs = await call('tabs', {}, `${requestId}:tabs`);
+  const tabs = await call('tabs', { scope: 'task' }, `${requestId}:tabs`);
   assertActive();
   // Cap page text before transport; retain attachment data for the Agent host.
   let remaining = 20000;

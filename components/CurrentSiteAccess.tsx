@@ -7,21 +7,34 @@ import {
 } from '../utils/current-site-access';
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { siteModeSchema, type SiteMode } from '../utils/site-rules';
+import { siteDurationSchema } from '../utils/site-access';
 import { useI18n } from './LanguageProvider';
 import './site-access.css';
 
-const siteViewSchema = z.object({ target: currentSiteTargetSchema, mode: siteModeSchema });
+const siteViewSchema = z.object({
+  target: currentSiteTargetSchema,
+  mode: siteModeSchema,
+  durationMinutes: siteDurationSchema.optional(),
+});
 const modeLabels = {
   interactive: 'siteAccessInteractive',
   'read-only': 'siteAccessReadOnly',
   denied: 'siteAccessBlocked',
 } as const;
 const minutesPerDay = 1440;
+const quickReadOnlyOptions = [
+  ['currentSiteReadOnlyShortTerm', minutesPerDay],
+  ['currentSiteReadOnlyLongTerm', null],
+] as const;
+const quickInteractiveOptions = [
+  ['currentSiteInteractiveShortTerm', minutesPerDay],
+  ['currentSiteInteractiveLongTerm', null],
+] as const;
 const durations = {
-  '1': 'siteAccess1Day',
-  '7': 'siteAccess7Days',
-  '30': 'siteAccess30Days',
-  permanent: 'siteAccessPermanent',
+  [minutesPerDay]: 'siteAccess1Day',
+  [7 * minutesPerDay]: 'siteAccess7Days',
+  [30 * minutesPerDay]: 'siteAccess30Days',
+  permanent: 'currentSiteLongTerm',
 } as const;
 
 export function CurrentSiteAccess({
@@ -39,7 +52,7 @@ export function CurrentSiteAccess({
   const [site, setSite] = useState<z.infer<typeof siteViewSchema> | null>(null);
   const [editing, setEditing] = useState<CurrentSiteTarget | null>(null);
   const [mode, setMode] = useState<SiteMode>('read-only');
-  const [duration, setDuration] = useState<keyof typeof durations>('1');
+  const [duration, setDuration] = useState(String(minutesPerDay));
   const { configured, keyId, relayUrl, siteAccessRevision, connected, connecting } = state;
 
   useEffect(() => {
@@ -99,6 +112,9 @@ export function CurrentSiteAccess({
 
   if (!configured || !site) return null;
 
+  const savedDuration = site.durationMinutes;
+  const customDuration =
+    typeof savedDuration === 'number' && !Object.hasOwn(durations, savedDuration);
   const blocked = site.mode === 'denied';
   const suggestion = state.siteAccessSuggestion;
   const matchedSuggestion =
@@ -111,6 +127,11 @@ export function CurrentSiteAccess({
     if (pending) return;
     const ok = await onSave({ type: 'remote-current-site-grant', target, mode, durationMinutes });
     if (ok) {
+      setSite((current) =>
+        current && sameCurrentSite(current.target, target)
+          ? { ...current, mode, durationMinutes }
+          : current,
+      );
       setEditing((current) => (current === target ? null : current));
       if (matchedSuggestion && mode !== 'denied') onReturnToTask();
     }
@@ -137,8 +158,14 @@ export function CurrentSiteAccess({
               setEditing(null);
             } else {
               setEditing(site.target);
-              setMode(site.mode === 'denied' ? 'read-only' : site.mode);
-              setDuration('1');
+              setMode(site.mode);
+              setDuration(
+                blocked
+                  ? String(minutesPerDay)
+                  : savedDuration == null
+                    ? 'permanent'
+                    : String(savedDuration),
+              );
             }
           }}
         >
@@ -159,26 +186,31 @@ export function CurrentSiteAccess({
             </p>
           )}
           <div className="current-site-access-quick">
-            {blocked && (
+            {blocked &&
+              quickReadOnlyOptions.map(([label, durationMinutes]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pending}
+                  onClick={() => void save(site.target, 'read-only', durationMinutes)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            {quickInteractiveOptions.map(([label, durationMinutes]) => (
               <button
+                key={label}
                 type="button"
                 className="btn btn-sm"
                 disabled={pending}
-                onClick={() => void save(site.target, 'read-only', null)}
+                onClick={() => void save(site.target, 'interactive', durationMinutes)}
               >
-                {t('currentSiteReadOnlyLongTerm')}
+                {t(label)}
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={pending}
-              onClick={() => void save(site.target, 'interactive', null)}
-            >
-              {t('currentSiteInteractiveLongTerm')}
-            </button>
+            ))}
           </div>
-          <p className="settings-hint current-site-access-expiry">{t('currentSiteUntilRevoked')}</p>
+          <p className="settings-hint current-site-access-expiry">{t('currentSiteQuickExpiry')}</p>
         </>
       )}
       {editing && (
@@ -189,7 +221,7 @@ export function CurrentSiteAccess({
             void save(
               editing,
               mode,
-              duration === 'permanent' ? null : Number(duration) * minutesPerDay,
+              mode === 'denied' || duration === 'permanent' ? null : Number(duration),
             );
           }}
         >
@@ -210,22 +242,32 @@ export function CurrentSiteAccess({
                 ))}
               </select>
             </label>
-            <label>
-              <span>{t('siteAccessDuration')}</span>
-              <select
-                className="select"
-                value={duration}
-                disabled={pending}
-                onChange={(event) => setDuration(event.target.value as keyof typeof durations)}
-              >
-                {Object.entries(durations).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {t(label)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {mode !== 'denied' && (
+              <label>
+                <span>{t('siteAccessDuration')}</span>
+                <select
+                  className="select"
+                  value={duration}
+                  disabled={pending}
+                  onChange={(event) => setDuration(event.target.value)}
+                >
+                  {customDuration && (
+                    <option value={savedDuration}>
+                      {t('currentSiteSavedMinutes', { minutes: savedDuration })}
+                    </option>
+                  )}
+                  {Object.entries(durations).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {t(label)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
+          {mode === 'denied' && (
+            <p className="settings-hint">{t('currentSiteDeniedUntilChanged')}</p>
+          )}
           <p className="settings-hint">{t('currentSiteSaveHint')}</p>
           <button type="submit" className="btn btn-sm" disabled={pending}>
             {t('currentSiteSave')}

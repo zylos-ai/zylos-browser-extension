@@ -386,6 +386,15 @@ export function otpEntrySites(): string[] {
     .sort();
 }
 
+export function siteAccessSetting(url: unknown) {
+  const { mode, grant } = decision(url);
+  if (!grant) return { mode };
+  const durationMinutes =
+    grant.expiresAt === null ? null : (grant.expiresAt - grant.createdAt) / 60_000;
+  const parsedDuration = siteDurationSchema.safeParse(durationMinutes);
+  return parsedDuration.success ? { mode, durationMinutes: parsedDuration.data } : { mode };
+}
+
 export function siteAccessMode(url: unknown): SiteGrant['mode'] {
   return decision(url).mode;
 }

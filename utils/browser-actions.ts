@@ -336,7 +336,16 @@ async function dispatchNow(
           },
         );
       } else {
-        result = await execute(commandSchema.parse({ op: method, ...params }) as Command, deadline);
+        result = await execute(
+          commandSchema.parse({ op: method, ...params }) as Command,
+          deadline,
+          {
+            beforeTabAction: () => {
+              assertActive();
+              beforeInput?.();
+            },
+          },
+        );
       }
   }
 

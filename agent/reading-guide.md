@@ -28,6 +28,9 @@ not page text. Choose one entry action using the exact message contextId.
   only when visual evidence is needed and an image tool is available. Fresh
   observations replace old refs. Do not reopen an embedded URL merely because
   read-page omitted its contents.
+- To locate a requested existing tab, use tabs. Use its observed tabId with
+  switch-tab to operate it under its site permissions, or close-tab when the
+  owner asked to close it. If the requested target is ambiguous, ask which tab.
 - For a different URL requested by the user, use open. Do not reopen the
   current page merely to read it. Ordinary conversation or sufficient text
   needs no browser control. A denied read does not authorize an automatic CDP
