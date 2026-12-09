@@ -63,7 +63,9 @@ export const loopMethods = [
   'use-current-tab',
   'open',
   'new-tab',
+  'tabs',
   'switch-tab',
+  'close-tab',
   'click',
   'hover',
   'double-click',
@@ -87,6 +89,15 @@ export const loopMethods = [
   'record-findings',
   'read-findings',
 ] as const;
+const readingMethods = [
+  'read-page',
+  'use-current-tab',
+  'open',
+  'tabs',
+  'switch-tab',
+  'close-tab',
+] as const;
+
 export const loopActionSchema = z
   .object({
     method: z.enum(loopMethods),
@@ -498,12 +509,10 @@ export class BrowserLoop {
       !superseded &&
       decision.kind === 'actions' &&
       (decision.actions.length !== 1 ||
-        !['read-page', 'open', 'use-current-tab'].includes(decision.actions[0]!.method))
+        !readingMethods.some((method) => method === decision.actions[0]!.method))
     )
       throw Object.assign(
-        new Error(
-          'Read with read-page, or first select use-current-tab/open to enter browser control. Choose one entry action; fresh refs arrive after control is established.',
-        ),
+        new Error('Choose one reading or tab action. Fresh refs arrive after a page is selected.'),
         { code: 'BAD_DECISION' },
       );
     if (
@@ -619,7 +628,7 @@ export class BrowserLoop {
                   ? ['inspect-recovery-frames', 'recover-control']
                   : ['recover-control']
                 : turn.mode === 'reading'
-                  ? ['read-page', 'use-current-tab', 'open']
+                  ? [...readingMethods]
                   : loopMethods.filter(
                       (method) => !['recover-control', 'inspect-recovery-frames'].includes(method),
                     ),

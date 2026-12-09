@@ -79,6 +79,22 @@ export async function recordTask(
     await save();
   });
 }
+/** Serialize explicit closes with task cleanup so the two paths cannot race. */
+export async function closeBrowserTab(
+  taskId: string | undefined,
+  tabId: number,
+  remove: () => Promise<void>,
+) {
+  await serial(async () => {
+    await load();
+    await remove();
+    const record = taskId === undefined ? undefined : records.get(taskId);
+    if (!record?.tabs.some((tab) => tab.id === tabId)) return;
+    record.tabs = record.tabs.filter((tab) => tab.id !== tabId);
+    // Recovery also skips missing tabs if updating the journal fails.
+    await save().catch(() => {});
+  });
+}
 export async function cleanupTask(taskId: string, keep: number[] = [], recovery = false) {
   return serial(async () => {
     await load();

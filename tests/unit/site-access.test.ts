@@ -147,7 +147,6 @@ describe('owner-managed site access', () => {
       'finish',
       'pause',
       'stop',
-      'close-tab',
       'finalize',
     ]) {
       expect(() => p.assertSiteAction('https://example.com/billing', action)).not.toThrow();
@@ -166,6 +165,7 @@ describe('owner-managed site access', () => {
       'reload',
       'recover-control',
       'dialog',
+      'close-tab',
       'new-action',
     ]) {
       expect(() => p.assertSiteAction('https://example.com/article', action)).toThrow(

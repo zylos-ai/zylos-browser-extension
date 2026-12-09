@@ -23,7 +23,13 @@ export const actionParams = {
   pause: z.object({}).strict(),
   finish: z.object({}).strict(),
   stop: z.object({}).strict(),
-  tabs: z.object({}).strict(),
+  tabs: z
+    .object({
+      scope: z.literal('task').optional(),
+      offset: z.number().int().nonnegative().optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    })
+    .strict(),
   frames: z.object({}).strict(),
   snapshot: z
     .object({ interactive: z.boolean().default(false), viewport: z.boolean().default(true) })
@@ -90,6 +96,7 @@ export const actionParams = {
   open: z.object({ url: z.string().url().max(4000) }).strict(),
   'new-tab': z.object({ url: z.string().url().max(4000) }).strict(),
   'switch-tab': z.object({ tabId: z.number().int().nonnegative() }).strict(),
+  'close-tab': z.object({ tabId: z.number().int().nonnegative() }).strict(),
   back: z.object({}).strict(),
   forward: z.object({}).strict(),
   reload: z.object({}).strict(),
@@ -161,6 +168,7 @@ export const commandSchema = z
     actionParams.open.extend({ op: z.literal('open') }),
     actionParams['new-tab'].extend({ op: z.literal('new-tab') }),
     actionParams['switch-tab'].extend({ op: z.literal('switch-tab') }),
+    actionParams['close-tab'].extend({ op: z.literal('close-tab') }),
     actionParams.back.extend({ op: z.literal('back') }),
     actionParams.forward.extend({ op: z.literal('forward') }),
     actionParams.reload.extend({ op: z.literal('reload') }),

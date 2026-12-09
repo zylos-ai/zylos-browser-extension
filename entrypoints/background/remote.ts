@@ -68,10 +68,19 @@ import {
   refreshCdpDiagnostics,
 } from '../../utils/automation/cdp-diagnostics';
 import { safeError, type StartupMark } from '../../utils/diagnostics-schema';
+import {
+  currentSiteDocument,
+  sameCurrentSite,
+  type CurrentSiteTarget,
+} from '../../utils/current-site-access';
 import { otpSecrets } from '../../utils/otp-secrets';
 import {
   initializeSiteAccess,
   siteAccessState,
+  siteAccessMode,
+  siteAccessSetting,
+  siteAccessRevision,
+  SiteAccessDenied,
   grantSiteAccess,
   revokeSiteAccess,
   clearSiteAccess,
@@ -517,6 +526,7 @@ export function startRemoteBackground() {
   };
   function snapshot(): RemoteState {
     state.siteAccess = siteAccessState();
+    state.siteAccessRevision = siteAccessRevision();
     const nextExpiry = Math.min(
       ...state.siteAccess.grants.flatMap((grant) =>
         grant.expiresAt !== null && grant.expiresAt > Date.now() ? [grant.expiresAt] : [],
@@ -866,7 +876,14 @@ export function startRemoteBackground() {
           const step = activity.begin(method, params);
           step?.start();
           send({ type: 'agent-event', phase: 'start', taskId, id, method, params });
+          const connection = siteConnection();
+          const bound = currentGrant();
+          let checkedPage: Awaited<ReturnType<typeof currentSiteDocument>> = null;
           try {
+            if (bound && siteAccessMode(bound.url) !== 'interactive') {
+              checkedPage = await currentSiteDocument(bound.windowId).catch(() => null);
+              assertActive();
+            }
             const result = await dispatch(
               { method, params, requestId: id, timeoutMs, keyId: state.keyId },
               idem,
@@ -902,6 +919,26 @@ export function startRemoteBackground() {
             return result;
           } catch (error) {
             incidents?.end(incidentOperation, 'error');
+            const denial =
+              error instanceof Error && error.cause instanceof SiteAccessDenied
+                ? error.cause
+                : error;
+            if (
+              denial instanceof SiteAccessDenied &&
+              checkedPage &&
+              bound &&
+              bound.id === checkedPage.tabId &&
+              bound.url === checkedPage.url &&
+              checkedPage.url === denial.url &&
+              taskId === loop.taskId &&
+              connection === siteConnection()
+            ) {
+              const { url: _url, ...target } = checkedPage;
+              state.siteAccessSuggestion = {
+                target: { ...target, connection },
+                mode: denial.requiredMode,
+              };
+            }
             if (
               detailed.valid(operationConsent) &&
               operationGeneration === currentDetailedTaskGeneration()
@@ -1039,6 +1076,7 @@ export function startRemoteBackground() {
     cause: TurnEndReason | undefined = undefined,
   ) {
     state.agentActivity = undefined;
+    state.siteAccessSuggestion = undefined;
     chatRevision++; // Also invalidate a message still collecting its initial page overview.
     const taskId = loop.taskId;
     const removalInterruption = loop.selectedRecoveryInterruption;
@@ -1629,7 +1667,8 @@ export function startRemoteBackground() {
       reply({
         type: 'error',
         code: 'BROWSER_PAUSED',
-        message: 'The user paused accepting tasks in this browser. Wait for the user to resume; do not retry.',
+        message:
+          'The user paused accepting tasks in this browser. Wait for the user to resume; do not retry.',
       });
       return;
     }
@@ -2095,6 +2134,21 @@ export function startRemoteBackground() {
   });
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
+  function siteConnection() {
+    return `${runtimeEpoch}:${generation}`;
+  }
+
+  async function assertCurrentSite(expected: CurrentSiteTarget) {
+    const actual = await currentSiteDocument(expected.windowId);
+    if (
+      !config.relayUrl ||
+      !config.key ||
+      !actual ||
+      !sameCurrentSite(expected, { ...actual, connection: siteConnection() })
+    )
+      throw new Error('ui.error.currentSiteChanged');
+  }
+
   // ---------------------------------------------------------------- panel
   chrome.runtime.onMessage.addListener((raw, sender, reply) => {
     if (!isPanelSender(sender)) return false;
@@ -2105,6 +2159,37 @@ export function startRemoteBackground() {
       checkTransportFreshness();
       const m = parsed.data;
       switch (m.type) {
+        case 'remote-current-site': {
+          const connection = siteConnection();
+          const page = await currentSiteDocument(m.windowId);
+          if (
+            !state.configured ||
+            !page ||
+            connection !== siteConnection() ||
+            siteAccessState().recoveryRequired
+          )
+            return null;
+          const { url, ...target } = page;
+          return { target: { ...target, connection }, ...siteAccessSetting(url) };
+        }
+        case 'remote-current-site-grant': {
+          const check = () => assertCurrentSite(m.target);
+          await check();
+          idem.cancel();
+          await release(true, false, 'consent_changed');
+          await grantSiteAccess(
+            m.target.origin,
+            m.mode,
+            m.mode === 'denied' ? null : m.durationMinutes,
+            'origin',
+            false,
+            check,
+          );
+          state.siteAccessSuggestion = undefined;
+          clearPageContexts();
+          publish();
+          return snapshot();
+        }
         case 'remote-site-access-grant':
           // Stop an in-flight operation before a permission is downgraded.
           idem.cancel();
@@ -2315,7 +2400,7 @@ export function startRemoteBackground() {
               throw new Error('ui.error.sendFailed');
             const id = crypto.randomUUID();
             const ts = Date.now();
-            const { context, page } = await captureCurrentPage(
+            const { context, page, restrictedSite } = await captureCurrentPage(
               id,
               m.windowId,
               m.tabId,
@@ -2397,6 +2482,13 @@ export function startRemoteBackground() {
             try {
               setRecovery(undefined);
               state.error = '';
+              state.siteAccessSuggestion = undefined;
+              if (restrictedSite && !siteAccessState().recoveryRequired) {
+                const { url: _url, ...target } = restrictedSite;
+                state.siteAccessSuggestion = {
+                  target: { ...target, connection: siteConnection() },
+                };
+              }
               loop.start(id, m.message, context);
             } catch (error) {
               endDiagnosticTask('interrupted', true);
@@ -2418,6 +2510,7 @@ export function startRemoteBackground() {
           }
           preview.clear();
           state.chat = [];
+          state.siteAccessSuggestion = undefined;
           await persistChat();
           await syncUnreadBadge();
           publish();
@@ -2436,6 +2529,7 @@ export function startRemoteBackground() {
     // A second panel must not re-enable sharing between recipient revocation
     // and the durable connection update. Serialize these whole transactions.
     const mutatesConsent = [
+      'remote-current-site-grant',
       'remote-site-access-grant',
       'remote-site-access-revoke',
       'remote-site-access-reset',

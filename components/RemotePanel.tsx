@@ -7,6 +7,7 @@ import {
 } from '../utils/remote';
 import { useI18n } from './LanguageProvider';
 import { ChatComposer } from './ChatComposer';
+import { CurrentSiteAccess } from './CurrentSiteAccess';
 import { Conversation } from './Conversation';
 import { ConnectionSettings } from './ConnectionSettings';
 import { ConnectView, ConnectionChip, WorkspaceFailedBanner } from './WorkspaceConnect';
@@ -463,6 +464,12 @@ export function RemotePanel() {
               </button>
             </div>
           )}
+          <CurrentSiteAccess
+            state={state}
+            pending={pending !== null}
+            onSave={action}
+            onReturnToTask={() => inputRef.current?.focus()}
+          />
           <Conversation
             state={state}
             onStarter={(text) => {

@@ -129,7 +129,6 @@ const READ_ACTIONS = new Set([
   'finish',
   'pause',
   'stop',
-  'close-tab',
   'finalize',
 ]);
 
@@ -263,9 +262,11 @@ export function grantSiteAccess(
   durationMinutes: number | null,
   matchType: SiteMatchType = 'origin',
   allowOtp = false,
+  assertTarget?: () => Promise<void>,
 ): Promise<void> {
   const epoch = generation;
   return serial(async () => {
+    if (assertTarget) await assertTarget();
     if (!initialized || !binding || epoch !== generation) fail('SITE_ACCESS_NOT_READY');
     if (recoveryRequired) fail('SITE_ACCESS_RECOVERY_REQUIRED');
     siteMatchTypeSchema.parse(matchType);
@@ -384,8 +385,25 @@ export function otpEntrySites(): string[] {
     .sort();
 }
 
+export function siteAccessSetting(url: unknown) {
+  const { mode, grant } = decision(url);
+  if (!grant) return { mode };
+  const durationMinutes =
+    grant.expiresAt === null ? null : (grant.expiresAt - grant.createdAt) / 60_000;
+  const parsedDuration = siteDurationSchema.safeParse(durationMinutes);
+  return {
+    mode,
+    expiresAt: grant.expiresAt,
+    ...(parsedDuration.success ? { durationMinutes: parsedDuration.data } : {}),
+  };
+}
+
+export function siteAccessMode(url: unknown): SiteGrant['mode'] {
+  return decision(url).mode;
+}
+
 export function isSiteUrlBlocked(url: unknown): boolean {
-  return decision(url).mode === 'denied';
+  return siteAccessMode(url) === 'denied';
 }
 
 /** Why a URL is denied: a default rule label, a custom rule, or recovery. */
@@ -395,6 +413,18 @@ export function siteUrlBlockReason(url: unknown): string | undefined {
   if (recoveryRequired) return 'access rules need owner reset';
   if ('grant' in result && result.grant) return 'custom site rule';
   return 'rule' in result && result.rule ? `default rule "${result.rule.label}"` : undefined;
+}
+
+// Kept local to the extension. Relay messages cannot manufacture a policy refusal.
+export class SiteAccessDenied extends Error {
+  constructor(
+    readonly code: 'BLOCKED_URL' | 'SITE_READ_ONLY',
+    readonly url: unknown,
+    readonly requiredMode: 'read-only' | 'interactive',
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 export function assertSiteAction(url: unknown, action: string): void {
@@ -408,8 +438,14 @@ export function assertSiteAction(url: unknown, action: string): void {
         ? 'SITE_READ_ONLY'
         : undefined;
   if (code) {
-    const origin = originOf(url);
-    fail(code, origin ? `${code}: restricted origin ${origin}` : code);
+    // A tab ID can refer to a blocked tab whose URL was hidden in the tab list.
+    const origin = action === 'close-tab' ? undefined : originOf(url);
+    throw new SiteAccessDenied(
+      code,
+      url,
+      READ_ACTIONS.has(action) ? 'read-only' : 'interactive',
+      origin ? `${code}: restricted origin ${origin}` : code,
+    );
   }
 }
 

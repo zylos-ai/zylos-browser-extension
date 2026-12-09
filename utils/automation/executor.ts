@@ -21,11 +21,12 @@ import {
 } from './frames';
 import {
   isSiteUrlBlocked as isBlockedUrl,
+  siteAccessMode,
   assertSiteAction,
   recordSiteAccess,
 } from '../site-access';
 import { cursorExpression } from './cursor';
-import { cleanupTask, recordTask } from './task-lifecycle';
+import { cleanupTask, closeBrowserTab, recordTask } from './task-lifecycle';
 import { DeadlineExceeded, drainWithin, withDeadline } from '../deadline';
 import { PointerMotion } from './pointer-motion';
 import { assertPointPermissions, hitTestPoint } from './point-permissions';
@@ -466,6 +467,8 @@ function forgetGroup(session: Scope, groupId: number) {
   if (control !== session || session.groupId !== groupId) return;
   recordGroupDiagnostic('removed');
   session.groupId = null;
+  // A deliberate close of the last task tab releases control after its receipt.
+  if (!session.tabIds.length) return;
   if (session.tabId !== session.borrowedTabId) {
     void release(true, false, 'tab_scope_changed').catch(() => {});
     return;
@@ -504,6 +507,15 @@ function markTask(session: Scope, phase: Scope['phase']) {
 }
 const inspectable = (tab: chrome.tabs.Tab): tab is chrome.tabs.Tab & { id: number; url: string } =>
   typeof tab.id === 'number' && allowed(tab.url) && (!tab.pendingUrl || allowed(tab.pendingUrl));
+const manageable = (tab: chrome.tabs.Tab): tab is chrome.tabs.Tab & { id: number; url: string } =>
+  !tab.incognito && inspectable(tab);
+
+async function findBrowserTab(tabId: number) {
+  const tabs = await chrome.tabs.query({ windowType: 'normal' });
+  const tab = tabs.find((candidate) => candidate.id === tabId);
+  if (!tab || !manageable(tab)) fail('TAB_NOT_GRANTED', 'This tab is no longer available');
+  return tab;
+}
 // A Chrome debugger call that never settles must not hold the attachment queue
 // forever: the waiter times out, the target is dropped and the next operation
 // re-attaches cleanly.
@@ -1303,7 +1315,8 @@ export function initializeExecutor() {
     if (session) forgetGroup(session, group.id);
   });
   chrome.windows.onRemoved.addListener((id) => {
-    if (control?.windowId === id) void release(true, false, 'window_closed');
+    if (control?.windowId === id && control.tabIds.length)
+      void release(true, false, 'window_closed');
   });
 }
 
@@ -1973,7 +1986,10 @@ type InputExecution = {
   inputFocused?: boolean;
   validate: () => void;
 };
-export type ExecutionOptions = { beforeInput?: () => void };
+export type ExecutionOptions = {
+  beforeInput?: () => void;
+  beforeTabAction?: () => void;
+};
 
 export async function execute(
   command: Command,
@@ -1985,7 +2001,10 @@ export async function execute(
   if (taskStart?.session === control) endTaskStartWindow();
   const action = command.op === 'dialog' && command.action === 'get' ? 'dialog-get' : command.op;
   const target = command.op === 'open' || command.op === 'new-tab' ? command.url : grant?.url;
-  if (target && !['finish', 'pause', 'stop', 'close-tab', 'finalize'].includes(command.op))
+  if (
+    target &&
+    !['finish', 'pause', 'stop', 'tabs', 'switch-tab', 'close-tab', 'finalize'].includes(command.op)
+  )
     assertSiteAction(target, action);
   if (
     !['fill', 'type'].includes(command.op) ||
@@ -2124,50 +2143,124 @@ async function executeInternal(
     return { stopped: true };
   }
   const session = control;
+  const checkOperation = () => {
+    if (operationRevision !== startedOperationRevision) stopped('operation_changed');
+    if (control !== session) stopped('control_changed');
+    if (Date.now() > deadline) fail('COMMAND_EXPIRED');
+  };
+  const checkTabAction = () => {
+    checkOperation();
+    options?.beforeTabAction?.();
+  };
+  if (command.op === 'tabs') {
+    const taskOnly = command.scope === 'task';
+    if (taskOnly && !session) return { tabs: [], control: null };
+    if (taskOnly) await drainWithin(popupQueue, POPUP_STEP_LIMIT_MS);
+    const tabs = await chrome.tabs.query(
+      taskOnly ? { windowId: session!.windowId } : { windowType: 'normal' },
+    );
+    checkOperation();
+    const eligible = tabs.filter(manageable).filter((tab) => !taskOnly || inScope(tab, session));
+    const offset = command.offset ?? 0;
+    const end = offset + (command.limit ?? 50);
+    return {
+      control: currentControl(),
+      ...(!taskOnly && end < eligible.length ? { nextOffset: end } : {}),
+      tabs: eligible.slice(offset, end).map((tab) => ({
+        id: tab.id,
+        windowId: tab.windowId,
+        ...(canReadPage(tab)
+          ? { url: tab.url.slice(0, 2048), title: (tab.title || '').slice(0, 500) }
+          : { restricted: true }),
+        active: tab.active,
+        selected: tab.id === session?.tabId,
+        closable: !tab.pendingUrl && siteAccessMode(tab.url) === 'interactive',
+      })),
+    };
+  }
+  if (command.op === 'switch-tab') {
+    const tab = await findBrowserTab(command.tabId);
+    checkTabAction();
+    if (!inScope(tab, session)) {
+      const document = await getPageDocument(tab);
+      checkTabAction();
+      // An explicit switch may change window and scope. Preserve the old pages
+      // as on use-current-tab, and attach only to the revalidated document.
+      const assertActive = () => {
+        if (Date.now() > deadline) fail('COMMAND_EXPIRED');
+        options?.beforeTabAction?.();
+      };
+      return useExistingTab(document, assertActive);
+    }
+  }
+  if (command.op === 'close-tab') {
+    const { tabId } = command;
+    checkTabAction();
+    const selected = session?.tabId === tabId;
+    let replacement: number | undefined;
+    const staleTabs = new Set<number>();
+    if (selected) {
+      const knownTabs = [...session.tabIds];
+      const tabs = await chrome.tabs.query({ windowId: session.windowId });
+      checkTabAction();
+      const candidates = tabs.filter((tab) => tab.id !== tabId && inScope(tab, session));
+      for (const id of knownTabs)
+        if (id !== tabId && !candidates.some((tab) => tab.id === id)) staleTabs.add(id);
+      replacement = (candidates.find(inspectable) ?? candidates[0])?.id;
+      await serial(async () => {
+        checkTabAction();
+        await detachCurrent(true);
+      });
+    }
+    let removing = false;
+    try {
+      await closeBrowserTab(session?.sessionId, tabId, async () => {
+        const latest = await findBrowserTab(tabId);
+        checkTabAction();
+        if (latest.pendingUrl) fail('PAGE_LOADING');
+        assertSiteAction(latest.url, 'close-tab');
+        if (session) {
+          if (selected && replacement !== undefined && !session.tabIds.includes(replacement))
+            fail('PAGE_CHANGED');
+          if (session.tabIds.includes(tabId)) {
+            const remaining = session.tabIds.filter((id) => id !== tabId && !staleTabs.has(id));
+            if (selected && replacement === undefined && remaining.length) fail('PAGE_CHANGED');
+            session.tabIds = remaining;
+            if (replacement !== undefined) session.tabId = replacement;
+            removing = true;
+          }
+        }
+        await chrome.tabs.remove(tabId);
+      });
+    } catch (error) {
+      if (session && control === session && removing) {
+        session.tabIds.push(tabId);
+        if (selected) session.tabId = tabId;
+      }
+      if (control === session && selected) await syncTarget().catch(() => {});
+      throw error;
+    }
+    if (!session || control !== session) return { closed: true, tabId };
+    if (selected && replacement === undefined) {
+      await release(true, false, 'finalize');
+      return { closed: true, tabId, controlEnded: true };
+    }
+    if (selected) await syncTarget();
+    publish();
+    return { closed: true, tabId, selectedTabId: session.tabId };
+  }
   if (!session) {
-    if (command.op === 'tabs') return { tabs: [], control: null };
     if (command.op === 'dialog' && command.action === 'get') return { dialog: null };
     fail('CONTROL_NOT_GRANTED', '请先用 open 创建 Agent 工作标签');
   }
   const checkSession = () => {
-    if (operationRevision !== startedOperationRevision) stopped('operation_changed');
-    if (control !== session) stopped('control_changed');
-    if (Date.now() > deadline) fail('COMMAND_EXPIRED');
-    if (
-      grant &&
-      ![
-        'finish',
-        'pause',
-        'stop',
-        'close-tab',
-        'finalize',
-        'open',
-        'new-tab',
-        'switch-tab',
-      ].includes(command.op)
-    )
+    checkOperation();
+    if (grant && !['open', 'new-tab', 'switch-tab'].includes(command.op))
       assertSiteAction(
         grant.url,
         command.op === 'dialog' && command.action === 'get' ? 'dialog-get' : command.op,
       );
   };
-  if (command.op === 'tabs') {
-    await drainWithin(popupQueue, POPUP_STEP_LIMIT_MS);
-    const tabs = await chrome.tabs.query({ windowId: session.windowId });
-    checkSession();
-    return {
-      control: currentControl(),
-      tabs: tabs
-        .filter((t) => inScope(t, session) && inspectable(t))
-        .map((t) => ({
-          id: t.id,
-          url: t.url,
-          title: (t.title || '').slice(0, 500),
-          active: t.active,
-          selected: t.id === session.tabId,
-        })),
-    };
-  }
   if (command.op === 'dialog') {
     checkSession();
     const current = dialog;
@@ -2370,6 +2463,7 @@ async function executeInternal(
           ? await chrome.tabs.get(command.tabId)
           : await chrome.tabs.get(session.tabId);
       checkSession();
+      if (command.op === 'switch-tab') checkTabAction();
       if (!tab || tab.id === undefined || !inScope(tab, session))
         fail('TAB_NOT_GRANTED', '只能操作当前任务的 Agent 工作标签');
       if (command.op === 'switch-tab' && !inspectable(tab)) fail('UNSUPPORTED_PAGE');

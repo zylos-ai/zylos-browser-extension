@@ -1,7 +1,7 @@
 // Guarded local browser actions used only by the extension-owned loop.
 import { actionParams, commandSchema, type Command } from './commands';
 import { recordDiagnostic } from './diagnostics';
-import { assertSiteAction, recordSiteAccess } from './site-access';
+import { assertSiteAction, recordSiteAccess, SiteAccessDenied } from './site-access';
 import {
   abandonTarget,
   createTask,
@@ -26,6 +26,7 @@ const IDEMPOTENT_METHODS = new Set<BrowserMethod>([
   'open',
   'new-tab',
   'switch-tab',
+  'close-tab',
   'click',
   'hover',
   'double-click',
@@ -298,8 +299,13 @@ async function dispatchNow(
       assertSiteAction(target, method);
     } catch (error) {
       await recordSiteAccess(target, method, false);
-      const denied = error as { code?: string; message?: string };
-      fail(denied.code || 'BLOCKED_URL', denied.message || 'Site access denied', { url: target });
+      const denied = new BrowserActionError(
+        (error as { code?: string })?.code || 'BLOCKED_URL',
+        (error as { message?: string })?.message || 'Site access denied',
+        { url: target },
+      );
+      if (error instanceof SiteAccessDenied) denied.cause = error;
+      throw denied;
     }
     await recordSiteAccess(target, method, true);
   }
@@ -330,7 +336,16 @@ async function dispatchNow(
           },
         );
       } else {
-        result = await execute(commandSchema.parse({ op: method, ...params }) as Command, deadline);
+        result = await execute(
+          commandSchema.parse({ op: method, ...params }) as Command,
+          deadline,
+          {
+            beforeTabAction: () => {
+              assertActive();
+              beforeInput?.();
+            },
+          },
+        );
       }
   }
 

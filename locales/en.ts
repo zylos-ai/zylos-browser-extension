@@ -2,6 +2,26 @@ import type zh from './zh-CN';
 
 export default {
   siteAccess: 'Site permissions',
+  currentSiteAccess: 'Current site access',
+  currentSiteMoreSettings: 'More settings',
+  currentSiteReadOnlyShortTerm: 'Read only for 1 day',
+  currentSiteInteractiveShortTerm: 'Allow actions for 1 day',
+  currentSiteReadOnlyLongTerm: 'Long-term read only',
+  currentSiteInteractiveLongTerm: 'Long-term allow actions',
+  currentSiteQuickExpiry:
+    'Applies to this site only. Short-term access expires after 1 day. You can revoke long-term access at any time.',
+  currentSiteTaskBlocked: 'This task is blocked by the current site settings.',
+  currentSiteNeedsRead: 'This task needs at least read-only access.',
+  currentSiteNeedsActions: 'This task needs permission to interact with this site.',
+  currentSiteDefaultRule:
+    'The default site rules currently apply. Saving creates a rule for this site.',
+  currentSiteExpiresAt: 'Current access expires at {time}.',
+  currentSiteLongTerm: 'Long-term',
+  currentSiteSavedMinutes: '{minutes} minutes',
+  currentSiteDeniedUntilChanged: 'Once saved, access stays blocked until you change it.',
+  currentSiteSave: 'Confirm and save',
+  currentSiteSaveHint:
+    'Saving updates site access. Return to the conversation when you are ready to continue.',
   siteAccessRecoveryRequired:
     'Saved access rules are damaged. Automation is paused. Reset removes all custom rules and restores the default restrictions.',
   siteAccessReset: 'Reset access rules',
@@ -363,7 +383,8 @@ export default {
   pauseAgent: 'Pause tasks',
   pauseAgentTitle: 'Stop the current task and stop accepting new Agent tasks',
   resumeAgent: 'Resume tasks',
-  pausedNotice: 'Paused accepting tasks. New Agent tasks will be rejected. Click ▶ at the top right to resume.',
+  pausedNotice:
+    'Paused accepting tasks. New Agent tasks will be rejected. Click ▶ at the top right to resume.',
   browserPausedError: 'Accepting tasks is paused. Click "Resume tasks" to continue.',
   stopTask: 'Stop task',
   stopping: 'Stopping…',
@@ -432,6 +453,7 @@ export default {
   languageHint: 'Chat content stays unchanged.',
   languageSaveFailed: 'Could not save the language. Please try again.',
   operationFailed: 'Something went wrong. Please try again.',
+  currentSiteChanged: 'The page or Agent connection changed. Review the current site again.',
   serviceUnavailable: 'The extension is unavailable. Please reopen the panel.',
   errorTitle: 'The interface is unavailable',
   errorDescription: 'You can still take control by clicking “Cancel” in Chrome’s debugging banner.',

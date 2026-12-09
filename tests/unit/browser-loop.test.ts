@@ -56,6 +56,9 @@ it('advertises the iframe and requested-operation entry paths before control too
     'read-page',
     'use-current-tab',
     'open',
+    'tabs',
+    'switch-tab',
+    'close-tab',
   ]);
   expect(instructions).toContain('use-current-tab, then frames and find(selector, frameId)');
   expect(instructions).toContain('Do not stop at manual instructions');
@@ -570,7 +573,7 @@ describe('extension-owned loop', () => {
           kind: 'actions',
           actions: [{ method: 'click', params: { ref: '@invented' } }],
         }),
-      ).toThrow('enter browser control');
+      ).toThrow('Choose one reading or tab action');
     }
     io.execute.mockResolvedValueOnce({
       observation: { text: 'controls' },
@@ -719,6 +722,9 @@ describe('extension-owned loop', () => {
       'read-page',
       'use-current-tab',
       'open',
+      'tabs',
+      'switch-tab',
+      'close-tab',
     ]);
     loop.accept(requests[0]!.id, action);
     await vi.waitFor(() => expect(requests).toHaveLength(2));
