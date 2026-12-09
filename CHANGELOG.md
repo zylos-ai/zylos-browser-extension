@@ -2,9 +2,17 @@
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-09
+
 ### Added
 
-- Manage the active site’s access from the sidebar. See the effective rule, then allow actions, allow reads only, or deny access without retyping the site (#64).
+- Manage the active site’s access from the sidebar (#64, #65). Apply read-only
+  access or allow actions for one day or until revoked. See the saved duration
+  and expiry. A block saved from the sidebar remains active until changed.
+- During a requested task, the paired Agent can list and select ordinary tabs
+  across normal windows in the connected Chrome profile and close tabs on
+  sites that allow actions (#65). Site permissions are rechecked before
+  closing a tab. Read-only, denied and still-navigating tabs are protected.
 
 ## [0.20.1] - 2026-12-07
 
