@@ -3,7 +3,9 @@ import type zh from './zh-CN';
 export default {
   siteAccess: 'Site permissions',
   currentSiteAccess: 'Current site access',
-  currentSiteAllow: 'Allow this site',
+  currentSiteMoreSettings: 'More settings',
+  currentSiteReadOnlyOneDay: 'View for 1 day',
+  currentSiteInteractiveOneDay: 'Allow actions for 1 day',
   currentSiteSave: 'Confirm and save',
   currentSiteSaveHint:
     'Saving updates site access. Return to the conversation when you are ready to continue.',

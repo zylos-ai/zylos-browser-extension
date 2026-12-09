@@ -254,3 +254,15 @@
 .current-site-access-options select {
   width: 100%;
 }
+
+.current-site-access[data-blocked='true'] .current-site-access-origin {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.current-site-access-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 0;
+}

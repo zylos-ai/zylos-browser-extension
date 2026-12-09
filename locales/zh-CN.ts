@@ -1,7 +1,9 @@
 export default {
   siteAccess: '站点权限',
   currentSiteAccess: '当前站点权限',
-  currentSiteAllow: '允许此站点',
+  currentSiteMoreSettings: '更多设置',
+  currentSiteReadOnlyOneDay: '只读 1 天',
+  currentSiteInteractiveOneDay: '允许操作 1 天',
   currentSiteSave: '确认保存',
   currentSiteSaveHint: '保存只更新站点权限。返回对话后，由你决定是否继续任务。',
   siteAccessRecoveryRequired:

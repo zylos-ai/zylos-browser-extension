@@ -479,7 +479,7 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
-  await check('current site access: blocked shortcut, all modes and tab switch', async () => {
+  await check('current site access: one-day shortcuts, custom rules and tab switch', async () => {
     const billing = url + 'billing';
     const other = url.replace('127.0.0.1', 'localhost');
     const makeTab = (address) =>
@@ -525,9 +525,22 @@ try {
       });
       assert.equal(expected.value.mode, 'denied');
 
-      await saveMode('read-only');
+      const clickQuickGrant = async (position, mode) => {
+        const startedAt = Date.now();
+        await panelClick(section + `-quick button:nth-child(${position})`);
+        const grant = await eventually(async () => {
+          const rule = await grantFor();
+          return rule?.mode === mode && rule;
+        });
+        assert.ok(grant.expiresAt >= startedAt + 86_400_000);
+        assert.ok(grant.expiresAt <= Date.now() + 86_400_000);
+      };
+      await clickQuickGrant(1, 'read-only');
       await eventually(async () => (await access()) !== blocked);
-      await saveMode('interactive');
+      await saveMode('denied');
+      await eventually(async () => (await access()) === blocked);
+      await clickQuickGrant(2, 'interactive');
+      await eventually(async () => (await access()) !== blocked);
       await saveMode('denied');
       await eventually(async () => (await access()) === blocked);
       const { grants } = (await panelState()).siteAccess;

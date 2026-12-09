@@ -12,6 +12,7 @@ const modeLabels = {
   'read-only': 'siteAccessReadOnly',
   denied: 'siteAccessBlocked',
 } as const;
+const minutesPerDay = 1440;
 const durations = {
   '1': 'siteAccess1Day',
   '7': 'siteAccess7Days',
@@ -98,8 +99,20 @@ export function CurrentSiteAccess({
 
   if (!configured || !site) return null;
 
+  const blocked = site.mode === 'denied';
+
+  async function save(target: CurrentSiteTarget, mode: SiteMode, durationMinutes: number | null) {
+    if (pending) return;
+    const ok = await onSave({ type: 'remote-current-site-grant', target, mode, durationMinutes });
+    if (ok) setEditing((current) => (current === target ? null : current));
+  }
+
   return (
-    <section className="current-site-access" aria-label={t('currentSiteAccess')}>
+    <section
+      className="current-site-access"
+      data-blocked={blocked}
+      aria-label={t('currentSiteAccess')}
+    >
       <div className="current-site-access-summary">
         <span className="current-site-access-origin" title={site.target.origin}>
           {site.target.origin}
@@ -109,7 +122,6 @@ export function CurrentSiteAccess({
           type="button"
           className="btn btn-ghost btn-xs"
           aria-expanded={editing !== null}
-          aria-label={t('currentSiteAccess')}
           disabled={pending}
           onClick={() => {
             if (editing) {
@@ -121,23 +133,39 @@ export function CurrentSiteAccess({
             }
           }}
         >
-          {t(site.mode === 'denied' && !editing ? 'currentSiteAllow' : 'currentSiteAccess')}
+          {t(blocked ? 'currentSiteMoreSettings' : 'currentSiteAccess')}
         </button>
       </div>
+      {blocked && !editing && (
+        <div className="current-site-access-quick">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={pending}
+            onClick={() => void save(site.target, 'read-only', minutesPerDay)}
+          >
+            {t('currentSiteReadOnlyOneDay')}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={pending}
+            onClick={() => void save(site.target, 'interactive', minutesPerDay)}
+          >
+            {t('currentSiteInteractiveOneDay')}
+          </button>
+        </div>
+      )}
       {editing && (
         <form
           className="current-site-access-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (pending) return;
-            void onSave({
-              type: 'remote-current-site-grant',
-              target: editing,
+            void save(
+              editing,
               mode,
-              durationMinutes: duration === 'permanent' ? null : Number(duration) * 1440,
-            }).then((ok) => {
-              if (ok) setEditing(null);
-            });
+              duration === 'permanent' ? null : Number(duration) * minutesPerDay,
+            );
           }}
         >
           <p className="settings-hint">{t('siteAccessOriginHint')}</p>
