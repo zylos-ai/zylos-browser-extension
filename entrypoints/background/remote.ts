@@ -68,13 +68,18 @@ import {
   refreshCdpDiagnostics,
 } from '../../utils/automation/cdp-diagnostics';
 import { safeError, type StartupMark } from '../../utils/diagnostics-schema';
-import { currentSiteDocument, type CurrentSiteTarget } from '../../utils/current-site-access';
+import {
+  currentSiteDocument,
+  sameCurrentSite,
+  type CurrentSiteTarget,
+} from '../../utils/current-site-access';
 import { otpSecrets } from '../../utils/otp-secrets';
 import {
   initializeSiteAccess,
   siteAccessState,
   siteAccessMode,
   siteAccessRevision,
+  SiteAccessDenied,
   grantSiteAccess,
   revokeSiteAccess,
   clearSiteAccess,
@@ -870,7 +875,14 @@ export function startRemoteBackground() {
           const step = activity.begin(method, params);
           step?.start();
           send({ type: 'agent-event', phase: 'start', taskId, id, method, params });
+          const connection = siteConnection();
+          const bound = currentGrant();
+          let checkedPage: Awaited<ReturnType<typeof currentSiteDocument>> = null;
           try {
+            if (bound && siteAccessMode(bound.url) !== 'interactive') {
+              checkedPage = await currentSiteDocument(bound.windowId).catch(() => null);
+              assertActive();
+            }
             const result = await dispatch(
               { method, params, requestId: id, timeoutMs, keyId: state.keyId },
               idem,
@@ -906,6 +918,26 @@ export function startRemoteBackground() {
             return result;
           } catch (error) {
             incidents?.end(incidentOperation, 'error');
+            const denial =
+              error instanceof Error && error.cause instanceof SiteAccessDenied
+                ? error.cause
+                : error;
+            if (
+              denial instanceof SiteAccessDenied &&
+              checkedPage &&
+              bound &&
+              bound.id === checkedPage.tabId &&
+              bound.url === checkedPage.url &&
+              checkedPage.url === denial.url &&
+              taskId === loop.taskId &&
+              connection === siteConnection()
+            ) {
+              const { url: _url, ...target } = checkedPage;
+              state.siteAccessSuggestion = {
+                target: { ...target, connection },
+                mode: denial.requiredMode,
+              };
+            }
             if (
               detailed.valid(operationConsent) &&
               operationGeneration === currentDetailedTaskGeneration()
@@ -1043,6 +1075,7 @@ export function startRemoteBackground() {
     cause: TurnEndReason | undefined = undefined,
   ) {
     state.agentActivity = undefined;
+    state.siteAccessSuggestion = undefined;
     chatRevision++; // Also invalidate a message still collecting its initial page overview.
     const taskId = loop.taskId;
     const removalInterruption = loop.selectedRecoveryInterruption;
@@ -2110,10 +2143,7 @@ export function startRemoteBackground() {
       !config.relayUrl ||
       !config.key ||
       !actual ||
-      expected.connection !== siteConnection() ||
-      actual.tabId !== expected.tabId ||
-      actual.documentId !== expected.documentId ||
-      actual.origin !== expected.origin
+      !sameCurrentSite(expected, { ...actual, connection: siteConnection() })
     )
       throw new Error('ui.error.currentSiteChanged');
   }
@@ -2147,6 +2177,7 @@ export function startRemoteBackground() {
           idem.cancel();
           await release(true, false, 'consent_changed');
           await grantSiteAccess(m.target.origin, m.mode, m.durationMinutes, 'origin', false, check);
+          state.siteAccessSuggestion = undefined;
           clearPageContexts();
           publish();
           return snapshot();
@@ -2361,7 +2392,7 @@ export function startRemoteBackground() {
               throw new Error('ui.error.sendFailed');
             const id = crypto.randomUUID();
             const ts = Date.now();
-            const { context, page } = await captureCurrentPage(
+            const { context, page, restrictedSite } = await captureCurrentPage(
               id,
               m.windowId,
               m.tabId,
@@ -2443,6 +2474,13 @@ export function startRemoteBackground() {
             try {
               setRecovery(undefined);
               state.error = '';
+              state.siteAccessSuggestion = undefined;
+              if (restrictedSite && !siteAccessState().recoveryRequired) {
+                const { url: _url, ...target } = restrictedSite;
+                state.siteAccessSuggestion = {
+                  target: { ...target, connection: siteConnection() },
+                };
+              }
               loop.start(id, m.message, context);
             } catch (error) {
               endDiagnosticTask('interrupted', true);
@@ -2464,6 +2502,7 @@ export function startRemoteBackground() {
           }
           preview.clear();
           state.chat = [];
+          state.siteAccessSuggestion = undefined;
           await persistChat();
           await syncUnreadBadge();
           publish();

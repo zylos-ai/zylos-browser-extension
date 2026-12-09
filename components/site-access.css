@@ -255,7 +255,7 @@
   width: 100%;
 }
 
-.current-site-access[data-blocked='true'] .current-site-access-origin {
+.current-site-access[data-restricted='true'] .current-site-access-origin {
   overflow-wrap: anywhere;
   white-space: normal;
 }
@@ -265,4 +265,12 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 6px 0;
+}
+
+.current-site-access-hint {
+  margin-top: 6px;
+}
+
+.current-site-access-expiry {
+  margin-bottom: 4px;
 }

@@ -125,6 +125,12 @@ export type ChatEntry = z.infer<typeof chatEntrySchema>;
 export const remoteStateSchema = z.object({
   siteAccess: siteAccessStateSchema.optional(),
   siteAccessRevision: z.number().int().optional(),
+  siteAccessSuggestion: z
+    .object({
+      target: currentSiteTargetSchema,
+      mode: z.enum(['read-only', 'interactive']).optional(),
+    })
+    .optional(),
   detailedSharing: z
     .object({
       phase: z.enum(['idle', 'prepared', 'authorized', 'consumed', 'expired', 'revoked']),

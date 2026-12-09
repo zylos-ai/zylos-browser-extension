@@ -403,6 +403,18 @@ export function siteUrlBlockReason(url: unknown): string | undefined {
   return 'rule' in result && result.rule ? `default rule "${result.rule.label}"` : undefined;
 }
 
+// Kept local to the extension. Relay messages cannot manufacture a policy refusal.
+export class SiteAccessDenied extends Error {
+  constructor(
+    readonly code: 'BLOCKED_URL' | 'SITE_READ_ONLY',
+    readonly url: unknown,
+    readonly requiredMode: 'read-only' | 'interactive',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function assertSiteAction(url: unknown, action: string): void {
   if (recoveryRequired)
     fail('BLOCKED_URL', 'BLOCKED_URL: access rules need owner reset in the extension panel');
@@ -415,7 +427,12 @@ export function assertSiteAction(url: unknown, action: string): void {
         : undefined;
   if (code) {
     const origin = originOf(url);
-    fail(code, origin ? `${code}: restricted origin ${origin}` : code);
+    throw new SiteAccessDenied(
+      code,
+      url,
+      READ_ACTIONS.has(action) ? 'read-only' : 'interactive',
+      origin ? `${code}: restricted origin ${origin}` : code,
+    );
   }
 }
 

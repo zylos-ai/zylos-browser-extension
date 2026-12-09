@@ -12,6 +12,16 @@ export const currentSiteTargetSchema = z
   .strict();
 export type CurrentSiteTarget = z.infer<typeof currentSiteTargetSchema>;
 
+export function sameCurrentSite(a: CurrentSiteTarget, b: CurrentSiteTarget) {
+  return (
+    a.connection === b.connection &&
+    a.windowId === b.windowId &&
+    a.tabId === b.tabId &&
+    a.documentId === b.documentId &&
+    a.origin === b.origin
+  );
+}
+
 // Policy-denied pages can be managed here. Chrome's own restricted pages and
 // private tabs never become candidates, and no script is injected to inspect them.
 export async function currentSiteDocument(windowId: number) {

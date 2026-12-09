@@ -464,7 +464,12 @@ export function RemotePanel() {
               </button>
             </div>
           )}
-          <CurrentSiteAccess state={state} pending={pending !== null} onSave={action} />
+          <CurrentSiteAccess
+            state={state}
+            pending={pending !== null}
+            onSave={action}
+            onReturnToTask={() => inputRef.current?.focus()}
+          />
           <Conversation
             state={state}
             onStarter={(text) => {

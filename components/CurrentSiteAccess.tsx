@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
-import { currentSiteTargetSchema, type CurrentSiteTarget } from '../utils/current-site-access';
+import {
+  currentSiteTargetSchema,
+  sameCurrentSite,
+  type CurrentSiteTarget,
+} from '../utils/current-site-access';
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { siteModeSchema, type SiteMode } from '../utils/site-rules';
 import { useI18n } from './LanguageProvider';
@@ -24,10 +28,12 @@ export function CurrentSiteAccess({
   state,
   pending,
   onSave,
+  onReturnToTask,
 }: {
   state: RemoteState;
   pending: boolean;
   onSave: (request: RemoteRequest) => Promise<boolean>;
+  onReturnToTask: () => void;
 }) {
   const { t } = useI18n();
   const [site, setSite] = useState<z.infer<typeof siteViewSchema> | null>(null);
@@ -60,13 +66,7 @@ export function CurrentSiteAccess({
         const fresh = value && value.success ? value.data : null;
         setSite(fresh);
         setEditing((target) =>
-          target &&
-          fresh &&
-          fresh.target.connection === target.connection &&
-          fresh.target.documentId === target.documentId &&
-          fresh.target.tabId === target.tabId
-            ? target
-            : null,
+          target && fresh && sameCurrentSite(target, fresh.target) ? target : null,
         );
       } catch {
         if (active && version === requestVersion) {
@@ -100,17 +100,26 @@ export function CurrentSiteAccess({
   if (!configured || !site) return null;
 
   const blocked = site.mode === 'denied';
+  const suggestion = state.siteAccessSuggestion;
+  const matchedSuggestion =
+    suggestion && sameCurrentSite(suggestion.target, site.target) ? suggestion : undefined;
+  const suggestedMode = matchedSuggestion?.mode;
+  const needsActions = site.mode === 'read-only' && suggestedMode === 'interactive';
+  const quickAccess = blocked || needsActions;
 
   async function save(target: CurrentSiteTarget, mode: SiteMode, durationMinutes: number | null) {
     if (pending) return;
     const ok = await onSave({ type: 'remote-current-site-grant', target, mode, durationMinutes });
-    if (ok) setEditing((current) => (current === target ? null : current));
+    if (ok) {
+      setEditing((current) => (current === target ? null : current));
+      if (matchedSuggestion && mode !== 'denied') onReturnToTask();
+    }
   }
 
   return (
     <section
       className="current-site-access"
-      data-blocked={blocked}
+      data-restricted={quickAccess}
       aria-label={t('currentSiteAccess')}
     >
       <div className="current-site-access-summary">
@@ -133,28 +142,44 @@ export function CurrentSiteAccess({
             }
           }}
         >
-          {t(blocked ? 'currentSiteMoreSettings' : 'currentSiteAccess')}
+          {t(quickAccess ? 'currentSiteMoreSettings' : 'currentSiteAccess')}
         </button>
       </div>
-      {blocked && !editing && (
-        <div className="current-site-access-quick">
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={pending}
-            onClick={() => void save(site.target, 'read-only', minutesPerDay)}
-          >
-            {t('currentSiteReadOnlyOneDay')}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={pending}
-            onClick={() => void save(site.target, 'interactive', minutesPerDay)}
-          >
-            {t('currentSiteInteractiveOneDay')}
-          </button>
-        </div>
+      {quickAccess && !editing && (
+        <>
+          {matchedSuggestion && (
+            <p className="settings-hint current-site-access-hint" role="status">
+              {t(
+                suggestedMode === 'interactive'
+                  ? 'currentSiteNeedsActions'
+                  : suggestedMode === 'read-only'
+                    ? 'currentSiteNeedsRead'
+                    : 'currentSiteTaskBlocked',
+              )}
+            </p>
+          )}
+          <div className="current-site-access-quick">
+            {blocked && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={pending}
+                onClick={() => void save(site.target, 'read-only', null)}
+              >
+                {t('currentSiteReadOnlyLongTerm')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={pending}
+              onClick={() => void save(site.target, 'interactive', null)}
+            >
+              {t('currentSiteInteractiveLongTerm')}
+            </button>
+          </div>
+          <p className="settings-hint current-site-access-expiry">{t('currentSiteUntilRevoked')}</p>
+        </>
       )}
       {editing && (
         <form

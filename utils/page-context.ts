@@ -10,6 +10,7 @@ import { useExistingTab } from './automation/executor';
 import type { PageSelection } from './page-selection';
 import type { PageContext } from './agent-message';
 import { recordSiteAccess } from './site-access';
+import { currentSiteDocument } from './current-site-access';
 
 type Context = PageDocument & { expires: number };
 const contexts = new Map<string, Context>();
@@ -27,7 +28,11 @@ export async function captureCurrentPage(
   windowId?: number,
   tabId?: number,
   selections: PageSelection[] = [],
-): Promise<{ context: PageContext; page?: { title: string; url: string; status: string } }> {
+): Promise<{
+  context: PageContext;
+  page?: { title: string; url: string; status: string };
+  restrictedSite?: NonNullable<Awaited<ReturnType<typeof currentSiteDocument>>>;
+}> {
   const currentRevision = revision;
   try {
     const win =
@@ -46,7 +51,14 @@ export async function captureCurrentPage(
       if (tab.url && unavailable.kind === 'restricted')
         await recordSiteAccess(tab.url, 'read-page', false);
       if (selections.length) throw new Error('ui.error.selectionChanged');
+      const restrictedSite =
+        unavailable.kind === 'restricted' && unavailable.rule
+          ? await currentSiteDocument(win.id).catch(() => null)
+          : null;
       return {
+        ...(restrictedSite?.tabId === tab.id && restrictedSite.url === tab.url
+          ? { restrictedSite }
+          : {}),
         context: {
           type: 'current-page',
           status: 'unavailable',
@@ -54,7 +66,7 @@ export async function captureCurrentPage(
             unavailable.kind === 'navigating'
               ? 'This page is still navigating. Wait for it to finish loading, then try again. Do not reopen it.'
               : unavailable.rule
-                ? `This page is restricted by the site access ${unavailable.rule}. Do not reopen it to bypass the restriction; the owner can change the rule in the extension's site permissions.`
+                ? `This page is restricted by the site access ${unavailable.rule}. Do not reopen it to bypass the restriction; the owner can choose the required access in the extension sidebar.`
                 : 'This page is restricted (a browser, private or protected page the extension cannot read). Do not reopen it to bypass the restriction.',
         },
       };
