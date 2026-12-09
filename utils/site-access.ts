@@ -263,9 +263,11 @@ export function grantSiteAccess(
   durationMinutes: number | null,
   matchType: SiteMatchType = 'origin',
   allowOtp = false,
+  assertTarget?: () => Promise<void>,
 ): Promise<void> {
   const epoch = generation;
   return serial(async () => {
+    if (assertTarget) await assertTarget();
     if (!initialized || !binding || epoch !== generation) fail('SITE_ACCESS_NOT_READY');
     if (recoveryRequired) fail('SITE_ACCESS_RECOVERY_REQUIRED');
     siteMatchTypeSchema.parse(matchType);
@@ -384,8 +386,12 @@ export function otpEntrySites(): string[] {
     .sort();
 }
 
+export function siteAccessMode(url: unknown): SiteGrant['mode'] {
+  return decision(url).mode;
+}
+
 export function isSiteUrlBlocked(url: unknown): boolean {
-  return decision(url).mode === 'denied';
+  return siteAccessMode(url) === 'denied';
 }
 
 /** Why a URL is denied: a default rule label, a custom rule, or recovery. */

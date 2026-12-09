@@ -1227,7 +1227,7 @@ test('settings show the saved URL without exposing the key and return to chat af
   expect(container.querySelector<HTMLInputElement>('#access-key')?.type).toBe('password');
   await fill('#access-key', 'ab'.repeat(32));
   await click('.save-button');
-  expect(send).toHaveBeenLastCalledWith({
+  expect(send).toHaveBeenCalledWith({
     type: 'remote-save',
     relayUrl: 'ws://localhost:3802/ext',
     key: 'ab'.repeat(32),

@@ -68,10 +68,13 @@ import {
   refreshCdpDiagnostics,
 } from '../../utils/automation/cdp-diagnostics';
 import { safeError, type StartupMark } from '../../utils/diagnostics-schema';
+import { currentSiteDocument, type CurrentSiteTarget } from '../../utils/current-site-access';
 import { otpSecrets } from '../../utils/otp-secrets';
 import {
   initializeSiteAccess,
   siteAccessState,
+  siteAccessMode,
+  siteAccessRevision,
   grantSiteAccess,
   revokeSiteAccess,
   clearSiteAccess,
@@ -517,6 +520,7 @@ export function startRemoteBackground() {
   };
   function snapshot(): RemoteState {
     state.siteAccess = siteAccessState();
+    state.siteAccessRevision = siteAccessRevision();
     const nextExpiry = Math.min(
       ...state.siteAccess.grants.flatMap((grant) =>
         grant.expiresAt !== null && grant.expiresAt > Date.now() ? [grant.expiresAt] : [],
@@ -1629,7 +1633,8 @@ export function startRemoteBackground() {
       reply({
         type: 'error',
         code: 'BROWSER_PAUSED',
-        message: 'The user paused accepting tasks in this browser. Wait for the user to resume; do not retry.',
+        message:
+          'The user paused accepting tasks in this browser. Wait for the user to resume; do not retry.',
       });
       return;
     }
@@ -2095,6 +2100,24 @@ export function startRemoteBackground() {
   });
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
+  function siteConnection() {
+    return `${runtimeEpoch}:${generation}`;
+  }
+
+  async function assertCurrentSite(expected: CurrentSiteTarget) {
+    const actual = await currentSiteDocument(expected.windowId);
+    if (
+      !config.relayUrl ||
+      !config.key ||
+      !actual ||
+      expected.connection !== siteConnection() ||
+      actual.tabId !== expected.tabId ||
+      actual.documentId !== expected.documentId ||
+      actual.origin !== expected.origin
+    )
+      throw new Error('ui.error.currentSiteChanged');
+  }
+
   // ---------------------------------------------------------------- panel
   chrome.runtime.onMessage.addListener((raw, sender, reply) => {
     if (!isPanelSender(sender)) return false;
@@ -2105,6 +2128,29 @@ export function startRemoteBackground() {
       checkTransportFreshness();
       const m = parsed.data;
       switch (m.type) {
+        case 'remote-current-site': {
+          const connection = siteConnection();
+          const page = await currentSiteDocument(m.windowId);
+          if (
+            !state.configured ||
+            !page ||
+            connection !== siteConnection() ||
+            siteAccessState().recoveryRequired
+          )
+            return null;
+          const { url, ...target } = page;
+          return { target: { ...target, connection }, mode: siteAccessMode(url) };
+        }
+        case 'remote-current-site-grant': {
+          const check = () => assertCurrentSite(m.target);
+          await check();
+          idem.cancel();
+          await release(true, false, 'consent_changed');
+          await grantSiteAccess(m.target.origin, m.mode, m.durationMinutes, 'origin', false, check);
+          clearPageContexts();
+          publish();
+          return snapshot();
+        }
         case 'remote-site-access-grant':
           // Stop an in-flight operation before a permission is downgraded.
           idem.cancel();
@@ -2436,6 +2482,7 @@ export function startRemoteBackground() {
     // A second panel must not re-enable sharing between recipient revocation
     // and the durable connection update. Serialize these whole transactions.
     const mutatesConsent = [
+      'remote-current-site-grant',
       'remote-site-access-grant',
       'remote-site-access-revoke',
       'remote-site-access-reset',

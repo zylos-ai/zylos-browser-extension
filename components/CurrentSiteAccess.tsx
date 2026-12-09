@@ -1,0 +1,184 @@
+import { useEffect, useState } from 'react';
+import { z } from 'zod';
+import { currentSiteTargetSchema, type CurrentSiteTarget } from '../utils/current-site-access';
+import type { RemoteRequest, RemoteState } from '../utils/remote';
+import { siteModeSchema, type SiteMode } from '../utils/site-rules';
+import { useI18n } from './LanguageProvider';
+import './site-access.css';
+
+const siteViewSchema = z.object({ target: currentSiteTargetSchema, mode: siteModeSchema });
+const modeLabels = {
+  interactive: 'siteAccessInteractive',
+  'read-only': 'siteAccessReadOnly',
+  denied: 'siteAccessBlocked',
+} as const;
+const durations = {
+  '1': 'siteAccess1Day',
+  '7': 'siteAccess7Days',
+  '30': 'siteAccess30Days',
+  permanent: 'siteAccessPermanent',
+} as const;
+
+export function CurrentSiteAccess({
+  state,
+  pending,
+  onSave,
+}: {
+  state: RemoteState;
+  pending: boolean;
+  onSave: (request: RemoteRequest) => Promise<boolean>;
+}) {
+  const { t } = useI18n();
+  const [site, setSite] = useState<z.infer<typeof siteViewSchema> | null>(null);
+  const [editing, setEditing] = useState<CurrentSiteTarget | null>(null);
+  const [mode, setMode] = useState<SiteMode>('read-only');
+  const [duration, setDuration] = useState<keyof typeof durations>('1');
+  const { configured, keyId, relayUrl, siteAccessRevision, connected, connecting } = state;
+
+  useEffect(() => {
+    let active = true;
+    let version = 0;
+    let windowId: number | undefined;
+    async function refresh(invalidate = false) {
+      const requestVersion = ++version;
+      if (invalidate) {
+        setSite(null);
+        setEditing(null);
+      }
+      try {
+        if (!configured) return;
+        const win = await chrome.windows.getCurrent();
+        if (!active || version !== requestVersion || win.id === undefined) return;
+        windowId = win.id;
+        const response = await chrome.runtime.sendMessage({
+          type: 'remote-current-site',
+          windowId,
+        });
+        const value = response?.ok && siteViewSchema.safeParse(response.value);
+        if (!active || version !== requestVersion) return;
+        const fresh = value && value.success ? value.data : null;
+        setSite(fresh);
+        setEditing((target) =>
+          target &&
+          fresh &&
+          fresh.target.connection === target.connection &&
+          fresh.target.documentId === target.documentId &&
+          fresh.target.tabId === target.tabId
+            ? target
+            : null,
+        );
+      } catch {
+        if (active && version === requestVersion) {
+          setSite(null);
+          setEditing(null);
+        }
+      }
+    }
+    const activated = (info: chrome.tabs.OnActivatedInfo) => {
+      if (windowId === undefined || info.windowId === windowId) void refresh(true);
+    };
+    const updated = (_id: number, change: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
+      if (tab.active && tab.windowId === windowId && (change.url !== undefined || change.status))
+        void refresh(true);
+    };
+    const visibility = () => {
+      if (document.visibilityState === 'visible') void refresh(true);
+    };
+    chrome.tabs.onActivated.addListener(activated);
+    chrome.tabs.onUpdated.addListener(updated);
+    document.addEventListener('visibilitychange', visibility);
+    void refresh();
+    return () => {
+      active = false;
+      chrome.tabs.onActivated.removeListener(activated);
+      chrome.tabs.onUpdated.removeListener(updated);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [configured, keyId, relayUrl, siteAccessRevision, connected, connecting]);
+
+  if (!configured || !site) return null;
+
+  return (
+    <section className="current-site-access" aria-label={t('currentSiteAccess')}>
+      <div className="current-site-access-summary">
+        <span className="current-site-access-origin" title={site.target.origin}>
+          {site.target.origin}
+        </span>
+        <span role="status">{t(modeLabels[site.mode])}</span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          aria-expanded={editing !== null}
+          aria-label={t('currentSiteAccess')}
+          disabled={pending}
+          onClick={() => {
+            if (editing) {
+              setEditing(null);
+            } else {
+              setEditing(site.target);
+              setMode(site.mode === 'denied' ? 'read-only' : site.mode);
+              setDuration('1');
+            }
+          }}
+        >
+          {t(site.mode === 'denied' && !editing ? 'currentSiteAllow' : 'currentSiteAccess')}
+        </button>
+      </div>
+      {editing && (
+        <form
+          className="current-site-access-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (pending) return;
+            void onSave({
+              type: 'remote-current-site-grant',
+              target: editing,
+              mode,
+              durationMinutes: duration === 'permanent' ? null : Number(duration) * 1440,
+            }).then((ok) => {
+              if (ok) setEditing(null);
+            });
+          }}
+        >
+          <p className="settings-hint">{t('siteAccessOriginHint')}</p>
+          <div className="current-site-access-options">
+            <label>
+              <span>{t('siteAccess')}</span>
+              <select
+                className="select"
+                value={mode}
+                disabled={pending}
+                onChange={(event) => setMode(siteModeSchema.parse(event.target.value))}
+              >
+                {Object.entries(modeLabels).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {t(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>{t('siteAccessDuration')}</span>
+              <select
+                className="select"
+                value={duration}
+                disabled={pending}
+                onChange={(event) => setDuration(event.target.value as keyof typeof durations)}
+              >
+                {Object.entries(durations).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {t(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="settings-hint">{t('currentSiteSaveHint')}</p>
+          <button type="submit" className="btn btn-sm" disabled={pending}>
+            {t('currentSiteSave')}
+          </button>
+        </form>
+      )}
+    </section>
+  );
+}

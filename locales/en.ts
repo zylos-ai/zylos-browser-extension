@@ -2,6 +2,11 @@ import type zh from './zh-CN';
 
 export default {
   siteAccess: 'Site permissions',
+  currentSiteAccess: 'Current site access',
+  currentSiteAllow: 'Allow this site',
+  currentSiteSave: 'Confirm and save',
+  currentSiteSaveHint:
+    'Saving updates site access. Return to the conversation when you are ready to continue.',
   siteAccessRecoveryRequired:
     'Saved access rules are damaged. Automation is paused. Reset removes all custom rules and restores the default restrictions.',
   siteAccessReset: 'Reset access rules',
@@ -432,6 +437,7 @@ export default {
   languageHint: 'Chat content stays unchanged.',
   languageSaveFailed: 'Could not save the language. Please try again.',
   operationFailed: 'Something went wrong. Please try again.',
+  currentSiteChanged: 'The page or Agent connection changed. Review the current site again.',
   serviceUnavailable: 'The extension is unavailable. Please reopen the panel.',
   errorTitle: 'The interface is unavailable',
   errorDescription: 'You can still take control by clicking “Cancel” in Chrome’s debugging banner.',

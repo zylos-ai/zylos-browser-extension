@@ -1,5 +1,9 @@
 export default {
   siteAccess: '站点权限',
+  currentSiteAccess: '当前站点权限',
+  currentSiteAllow: '允许此站点',
+  currentSiteSave: '确认保存',
+  currentSiteSaveHint: '保存只更新站点权限。返回对话后，由你决定是否继续任务。',
   siteAccessRecoveryRequired:
     '保存的访问规则已损坏，自动操作已暂停。重置会移除全部自定义规则，并恢复默认限制。',
   siteAccessReset: '重置访问规则',
@@ -402,6 +406,7 @@ export default {
   languageHint: '不影响聊天内容。',
   languageSaveFailed: '语言设置保存失败，请重试。',
   operationFailed: '操作失败，请重试',
+  currentSiteChanged: '页面或 Agent 连接已变化，请重新确认当前站点。',
   serviceUnavailable: '插件服务不可用，请重新打开面板',
   errorTitle: '界面暂时不可用',
   errorDescription: '你仍可点击 Chrome 调试提示中的“取消”接管浏览器。',

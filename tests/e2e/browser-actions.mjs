@@ -293,38 +293,23 @@ try {
         )
       ).result.value,
   );
-  // Configure through the real settings form, including native React input events.
-  await eventually(
-    async () =>
-      (
-        await cdp(
-          'Runtime.evaluate',
-          {
-            expression: "!!document.querySelector('#relay-url')",
-            returnByValue: true,
-          },
-          sessionId,
-        )
-      ).result.value,
-  );
-  for (const [selector, value] of [
-    ['#relay-url', relayUrl],
-    ['#access-key', process.env.BROWSER_REMOTE_KEY],
-  ]) {
-    await cdp(
-      'Runtime.evaluate',
-      {
-        expression: `document.querySelector(${JSON.stringify(selector)}).focus(); document.querySelector(${JSON.stringify(selector)}).select();`,
-      },
-      sessionId,
-    );
-    await cdp('Input.insertText', { text: value }, sessionId);
-  }
-  await cdp(
+  // Use a local relay in a disposable profile without signing into Workspace.
+  const configuration = {
+    type: 'remote-save',
+    relayUrl,
+    key: process.env.BROWSER_REMOTE_KEY,
+  };
+  const configured = await cdp(
     'Runtime.evaluate',
-    { expression: "document.querySelector('.save-button').click()" },
+    {
+      expression: `chrome.runtime.sendMessage(${JSON.stringify(configuration)})`,
+      awaitPromise: true,
+      returnByValue: true,
+    },
     sessionId,
   );
+  assert.equal(configured.result.value?.ok, true, JSON.stringify(configured.result.value));
+  await cdp('Page.reload', {}, sessionId);
   const behavior = await cdp(
     'Runtime.evaluate',
     {
@@ -494,6 +479,85 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
+  await check('current site access: blocked shortcut, all modes and tab switch', async () => {
+    const billing = url + 'billing';
+    const other = url.replace('127.0.0.1', 'localhost');
+    const makeTab = (address) =>
+      previewPanel(`chrome.tabs.create({ url: ${JSON.stringify(address)}, active: true })`);
+    const origin = (address) => new URL(address).origin;
+    const section = '.current-site-access';
+    const access = () =>
+      previewPanel(`document.querySelector('${section} [role="status"]')?.textContent`);
+    const waitOrigin = (value) =>
+      eventually(() =>
+        previewPanel(
+          `document.querySelector('${section}-origin')?.textContent === ${JSON.stringify(value)}`,
+        ),
+      );
+    const panelClick = (selector) =>
+      previewPanel(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    const request = (message) =>
+      previewPanel(`chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+    const grantFor = async () =>
+      (await panelState()).siteAccess.grants.find((rule) => rule.origin === origin(billing));
+    const saveMode = async (mode) => {
+      await panelClick(section + '-summary button');
+      await previewPanel(`(() => {
+        const select = document.querySelector('${section}-form select');
+        select.value = ${JSON.stringify(mode)};
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await panelClick(section + '-form button[type=submit]');
+      await eventually(async () => (await grantFor())?.mode === mode);
+      await eventually(
+        async () => !(await previewPanel(`!!document.querySelector('${section}-form')`)),
+      );
+    };
+    const billingTab = await makeTab(billing);
+    let otherTab;
+    try {
+      await waitOrigin(origin(billing));
+      const blocked = await access();
+      assert.ok(blocked);
+      const expected = await request({
+        type: 'remote-current-site',
+        windowId: billingTab.windowId,
+      });
+      assert.equal(expected.value.mode, 'denied');
+
+      await saveMode('read-only');
+      await eventually(async () => (await access()) !== blocked);
+      await saveMode('interactive');
+      await saveMode('denied');
+      await eventually(async () => (await access()) === blocked);
+      const { grants } = (await panelState()).siteAccess;
+      assert.equal(grants.filter((rule) => rule.origin === origin(billing)).length, 1);
+
+      await panelClick(section + '-summary button');
+      otherTab = await makeTab(other);
+      await waitOrigin(origin(other));
+      assert.equal(await previewPanel(`!!document.querySelector('${section}-form')`), false);
+      const stale = await request({
+        type: 'remote-current-site-grant',
+        target: expected.value.target,
+        mode: 'interactive',
+        durationMinutes: 1440,
+      });
+      assert.equal(stale.ok, false);
+      assert.equal((await grantFor()).mode, 'denied');
+      assert.equal(
+        (await request({ type: 'remote-current-site', windowId: otherTab.windowId })).value.mode,
+        'interactive',
+      );
+      assert.equal(chatMessages.length, 0, 'saving rules does not send or replay a task');
+    } finally {
+      const grant = await grantFor();
+      if (grant) await request({ type: 'remote-site-access-revoke', id: grant.id });
+      await previewPanel(
+        `chrome.tabs.remove(${JSON.stringify([billingTab.id, otherTab?.id].filter(Boolean))})`,
+      );
+    }
+  });
   await check(
     'site access: panel grants read-only and interactive access, audits and revokes',
     async () => {
@@ -521,6 +585,8 @@ try {
       await decision(request, { kind: 'done', text: 'Default restriction verified' });
       await eventually(async () => !(await panelState()).chatBusy);
       await previewPanel("document.querySelector('.settings-button').click()");
+      await eventually(() => previewPanel("!!document.querySelector('.site-access-link')"));
+      await previewPanel("document.querySelector('.site-access-link').click()");
       await eventually(() => previewPanel("!!document.querySelector('#site-access-origin')"));
       assert.equal(await previewPanel("document.querySelector('.site-access-add').open"), false);
       await previewPanel("document.querySelector('.site-access-add summary').click()");

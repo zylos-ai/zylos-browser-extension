@@ -160,6 +160,7 @@ beforeEach(() => {
     sidePanel: { setPanelBehavior: vi.fn(async () => {}) },
     windows: { getLastFocused: vi.fn(async () => ({ id: 1, incognito: false })) },
     debugger: { onEvent: { addListener: vi.fn() }, sendCommand: vi.fn(async () => {}) },
+    webNavigation: { getFrame: vi.fn() },
     tabs: {
       query: vi.fn(async () => [{ id: 3, windowId: 1 }]),
       onRemoved: { addListener: vi.fn() },
@@ -256,6 +257,81 @@ describe('decision transport background', () => {
       accessLevel: 'TRUSTED_CONTEXTS',
     });
   });
+  it('saves only the active exact origin and reads back the effective mode', async () => {
+    await bootConnected();
+    const url = 'https://example.com:8443/billing?private=1';
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 3, windowId: 1, url } as chrome.tabs.Tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+      documentId: 'first-doc',
+      url,
+    } as any);
+    const site = await ask({ type: 'remote-current-site', windowId: 1 });
+    expect(site.value).toMatchObject({
+      target: { origin: 'https://example.com:8443' },
+      mode: 'denied',
+    });
+    expect(JSON.stringify(site.value)).not.toContain('private');
+    const target = site.value!.target;
+    expect(
+      (
+        await ask({
+          type: 'remote-current-site-grant',
+          target,
+          mode: 'interactive',
+          durationMinutes: 1440,
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe(
+      'interactive',
+    );
+    expect(
+      (
+        await ask({
+          type: 'remote-current-site-grant',
+          target,
+          mode: 'denied',
+          durationMinutes: 1440,
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe('denied');
+    expect(storage.siteAccess).toMatchObject({
+      grants: [{ origin: 'https://example.com:8443', mode: 'denied' }],
+    });
+    expect(executor.execute).not.toHaveBeenCalled();
+  });
+
+  it('refuses a current-site change when cleanup lands on another document', async () => {
+    await bootConnected();
+    const url = 'https://example.com/billing';
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 3, windowId: 1, url } as chrome.tabs.Tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+      documentId: 'first-doc',
+      url,
+    } as any);
+    const site = await ask({ type: 'remote-current-site', windowId: 1 });
+    executor.release.mockImplementationOnce(async () => {
+      vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+        documentId: 'replacement-doc',
+        url,
+      } as any);
+    });
+    expect(
+      await ask({
+        type: 'remote-current-site-grant',
+        target: site.value!.target,
+        mode: 'interactive',
+        durationMinutes: 1440,
+      }),
+    ).toMatchObject({ ok: false, error: 'ui.error.currentSiteChanged' });
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe('denied');
+  });
+
   it('re-arms a thirty-day rule without early release and never schedules permanent expiry', async () => {
     await bootConnected();
     const timers = vi.spyOn(globalThis, 'setTimeout');

@@ -208,3 +208,49 @@
   flex-direction: column;
   gap: 4px;
 }
+
+.current-site-access {
+  min-width: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-base-300);
+  font-size: 12px;
+}
+
+.current-site-access-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.current-site-access-origin {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.current-site-access-summary [role='status'] {
+  white-space: nowrap;
+}
+
+.current-site-access-form {
+  display: grid;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.current-site-access-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.current-site-access-options label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.current-site-access-options select {
+  width: 100%;
+}

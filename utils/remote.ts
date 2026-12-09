@@ -14,6 +14,7 @@ import { storedAttachmentsSchema, selectionAttachment, imagePreviewsSchema } fro
 import { userMessageSchema } from './agent-message';
 import { taskNoticeSchema } from './task-notice';
 import { panelDiagnosticSchema } from './diagnostics-schema';
+import { currentSiteTargetSchema } from './current-site-access';
 import { siteAccessStateSchema, siteDurationSchema } from './site-access';
 import { agentStartDurationSchema } from './agent-start-grant';
 import { workspaceViewSchema } from './workspace/connector';
@@ -123,6 +124,7 @@ export type ChatEntry = z.infer<typeof chatEntrySchema>;
 
 export const remoteStateSchema = z.object({
   siteAccess: siteAccessStateSchema.optional(),
+  siteAccessRevision: z.number().int().optional(),
   detailedSharing: z
     .object({
       phase: z.enum(['idle', 'prepared', 'authorized', 'consumed', 'expired', 'revoked']),
@@ -189,6 +191,17 @@ export const initialRemoteState: RemoteState = {
 
 // Panel -> background. Only the bundled sidepanel may send these.
 export const remoteRequestSchema = z.discriminatedUnion('type', [
+  z
+    .object({ type: z.literal('remote-current-site'), windowId: z.number().int().nonnegative() })
+    .strict(),
+  z
+    .object({
+      type: z.literal('remote-current-site-grant'),
+      target: currentSiteTargetSchema,
+      mode: z.enum(['denied', 'read-only', 'interactive']),
+      durationMinutes: siteDurationSchema,
+    })
+    .strict(),
   z
     .object({
       type: z.literal('remote-site-access-grant'),

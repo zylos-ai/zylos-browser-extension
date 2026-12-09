@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Manage the active site’s access from the sidebar. See the effective rule, then allow actions, allow reads only, or deny access without retyping the site (#64).
+
 ## [0.20.1] - 2026-12-07
 
 ### Added
