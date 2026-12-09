@@ -738,6 +738,23 @@ test('close-tab respects denied and read-only policies and rechecks a navigated 
   assert.deepEqual([...s.tabs.keys()], [1, 2]);
 });
 
+test('close-tab refuses a tab that started navigating after it was listed', async () => {
+  const s = await fixture();
+  const tab = s.tabs.get(1);
+  const listTab = async () => (await s.command({ op: 'tabs' })).tabs.find((item) => item.id === 1);
+  assert.equal((await listTab()).closable, true);
+
+  tab.pendingUrl = 'https://example.com/next';
+  assert.equal((await listTab()).closable, false);
+  const remove = vi.spyOn(chrome.tabs, 'remove');
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: 1 }),
+    (error) => error.code === 'PAGE_LOADING',
+  );
+  assert.equal(remove.mock.calls.length, 0);
+  assert.equal(s.tabs.get(1), tab);
+});
+
 test('close-tab accepts a moved tab explicitly and reports closing the last task tab', async () => {
   const s = await fixture();
   await s.start();
