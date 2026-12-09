@@ -15,6 +15,7 @@ const siteViewSchema = z.object({
   target: currentSiteTargetSchema,
   mode: siteModeSchema,
   durationMinutes: siteDurationSchema.optional(),
+  expiresAt: z.number().int().nonnegative().nullable().optional(),
 });
 const modeLabels = {
   interactive: 'siteAccessInteractive',
@@ -48,9 +49,15 @@ export function CurrentSiteAccess({
   onSave: (request: RemoteRequest) => Promise<boolean>;
   onReturnToTask: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [site, setSite] = useState<z.infer<typeof siteViewSchema> | null>(null);
-  const [editing, setEditing] = useState<CurrentSiteTarget | null>(null);
+  const [editing, setEditing] = useState<{
+    target: CurrentSiteTarget;
+    mode: SiteMode;
+    duration: string;
+    hasSavedRule: boolean;
+    expiringBlock: boolean;
+  } | null>(null);
   const [mode, setMode] = useState<SiteMode>('read-only');
   const [duration, setDuration] = useState(String(minutesPerDay));
   const { configured, keyId, relayUrl, siteAccessRevision, connected, connecting } = state;
@@ -78,8 +85,8 @@ export function CurrentSiteAccess({
         if (!active || version !== requestVersion) return;
         const fresh = value && value.success ? value.data : null;
         setSite(fresh);
-        setEditing((target) =>
-          target && fresh && sameCurrentSite(target, fresh.target) ? target : null,
+        setEditing((draft) =>
+          draft && fresh && sameCurrentSite(draft.target, fresh.target) ? draft : null,
         );
       } catch {
         if (active && version === requestVersion) {
@@ -113,6 +120,11 @@ export function CurrentSiteAccess({
   if (!configured || !site) return null;
 
   const savedDuration = site.durationMinutes;
+  const defaultRule = savedDuration === undefined && site.expiresAt === undefined;
+  const unchanged =
+    editing?.hasSavedRule === true &&
+    editing.mode === mode &&
+    (mode === 'denied' ? !editing.expiringBlock : editing.duration === duration);
   const customDuration =
     typeof savedDuration === 'number' && !Object.hasOwn(durations, savedDuration);
   const blocked = site.mode === 'denied';
@@ -128,11 +140,13 @@ export function CurrentSiteAccess({
     const ok = await onSave({ type: 'remote-current-site-grant', target, mode, durationMinutes });
     if (ok) {
       setSite((current) =>
-        current && sameCurrentSite(current.target, target)
-          ? { ...current, mode, durationMinutes }
+        current &&
+        sameCurrentSite(current.target, target) &&
+        (current.mode !== mode || current.durationMinutes !== durationMinutes)
+          ? { ...current, mode, durationMinutes, expiresAt: undefined }
           : current,
       );
-      setEditing((current) => (current === target ? null : current));
+      setEditing((current) => (current?.target === target ? null : current));
       if (matchedSuggestion && mode !== 'denied') onReturnToTask();
     }
   }
@@ -157,15 +171,19 @@ export function CurrentSiteAccess({
             if (editing) {
               setEditing(null);
             } else {
-              setEditing(site.target);
+              const initialDuration =
+                savedDuration === null && !blocked
+                  ? 'permanent'
+                  : String(blocked ? minutesPerDay : (savedDuration ?? minutesPerDay));
+              setEditing({
+                target: site.target,
+                mode: site.mode,
+                duration: initialDuration,
+                hasSavedRule: !defaultRule,
+                expiringBlock: blocked && typeof site.expiresAt === 'number',
+              });
               setMode(site.mode);
-              setDuration(
-                blocked
-                  ? String(minutesPerDay)
-                  : savedDuration == null
-                    ? 'permanent'
-                    : String(savedDuration),
-              );
+              setDuration(initialDuration);
             }
           }}
         >
@@ -218,8 +236,9 @@ export function CurrentSiteAccess({
           className="current-site-access-form"
           onSubmit={(event) => {
             event.preventDefault();
+            if (unchanged) return;
             void save(
-              editing,
+              editing.target,
               mode,
               mode === 'denied' || duration === 'permanent' ? null : Number(duration),
             );
@@ -265,11 +284,19 @@ export function CurrentSiteAccess({
               </label>
             )}
           </div>
+          {defaultRule && <p className="settings-hint">{t('currentSiteDefaultRule')}</p>}
+          {typeof site.expiresAt === 'number' && (
+            <p className="settings-hint">
+              {t('currentSiteExpiresAt', {
+                time: new Date(site.expiresAt).toLocaleString(locale),
+              })}
+            </p>
+          )}
           {mode === 'denied' && (
             <p className="settings-hint">{t('currentSiteDeniedUntilChanged')}</p>
           )}
           <p className="settings-hint">{t('currentSiteSaveHint')}</p>
-          <button type="submit" className="btn btn-sm" disabled={pending}>
+          <button type="submit" className="btn btn-sm" disabled={pending || unchanged}>
             {t('currentSiteSave')}
           </button>
         </form>

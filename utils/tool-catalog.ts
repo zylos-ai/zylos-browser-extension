@@ -116,7 +116,7 @@ export const toolHelp = {
     description:
       'Close an ordinary browser tab using its observed tabId when requested by the owner.',
     constraints: [
-      'Use only tab IDs returned by tabs and marked closable. Closing the selected tab selects a remaining task tab, if available.',
+      'Use only tab IDs returned by tabs and marked closable. A tab must allow actions under current site permissions. Closing the selected tab selects a remaining task tab, if available.',
     ],
   },
   tabs: {

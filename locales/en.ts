@@ -13,6 +13,9 @@ export default {
   currentSiteTaskBlocked: 'This task is blocked by the current site settings.',
   currentSiteNeedsRead: 'This task needs at least read-only access.',
   currentSiteNeedsActions: 'This task needs permission to interact with this site.',
+  currentSiteDefaultRule:
+    'The default site rules currently apply. Saving creates a rule for this site.',
+  currentSiteExpiresAt: 'Current access expires at {time}.',
   currentSiteLongTerm: 'Long-term',
   currentSiteSavedMinutes: '{minutes} minutes',
   currentSiteDeniedUntilChanged: 'Once saved, access stays blocked until you change it.',

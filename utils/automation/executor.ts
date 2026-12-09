@@ -21,6 +21,7 @@ import {
 } from './frames';
 import {
   isSiteUrlBlocked as isBlockedUrl,
+  siteAccessMode,
   assertSiteAction,
   recordSiteAccess,
 } from '../site-access';
@@ -2173,7 +2174,7 @@ async function executeInternal(
           : { restricted: true }),
         active: tab.active,
         selected: tab.id === session?.tabId,
-        closable: true,
+        closable: !tab.pendingUrl && siteAccessMode(tab.url) === 'interactive',
       })),
     };
   }
@@ -2214,8 +2215,10 @@ async function executeInternal(
     let removing = false;
     try {
       await closeBrowserTab(session?.sessionId, tabId, async () => {
-        await findBrowserTab(tabId);
+        const latest = await findBrowserTab(tabId);
         checkTabAction();
+        if (latest.pendingUrl) fail('PAGE_LOADING');
+        assertSiteAction(latest.url, 'close-tab');
         if (session) {
           if (selected && replacement !== undefined && !session.tabIds.includes(replacement))
             fail('PAGE_CHANGED');

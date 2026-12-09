@@ -129,7 +129,6 @@ const READ_ACTIONS = new Set([
   'finish',
   'pause',
   'stop',
-  'close-tab',
   'finalize',
 ]);
 
@@ -392,7 +391,11 @@ export function siteAccessSetting(url: unknown) {
   const durationMinutes =
     grant.expiresAt === null ? null : (grant.expiresAt - grant.createdAt) / 60_000;
   const parsedDuration = siteDurationSchema.safeParse(durationMinutes);
-  return parsedDuration.success ? { mode, durationMinutes: parsedDuration.data } : { mode };
+  return {
+    mode,
+    expiresAt: grant.expiresAt,
+    ...(parsedDuration.success ? { durationMinutes: parsedDuration.data } : {}),
+  };
 }
 
 export function siteAccessMode(url: unknown): SiteGrant['mode'] {
@@ -435,7 +438,8 @@ export function assertSiteAction(url: unknown, action: string): void {
         ? 'SITE_READ_ONLY'
         : undefined;
   if (code) {
-    const origin = originOf(url);
+    // A tab ID can refer to a blocked tab whose URL was hidden in the tab list.
+    const origin = action === 'close-tab' ? undefined : originOf(url);
     throw new SiteAccessDenied(
       code,
       url,

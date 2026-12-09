@@ -545,6 +545,15 @@ try {
           windowId: billingTab.windowId,
         });
         assert.equal(expected.value.mode, 'denied');
+        await panelClick(section + '-summary button');
+        assert.equal(
+          await previewPanel(
+            `document.querySelector('${section}-form button[type="submit"]').disabled`,
+          ),
+          false,
+        );
+        assert.equal(await grantFor(), undefined);
+        await panelClick(section + '-summary button');
         const deniedTask = await askLoop('Read this blocked billing page', billingTab);
         await eventually(
           async () =>
@@ -580,6 +589,18 @@ try {
         await clickQuickGrant(2, 'read-only', null);
         await saveMode('denied', 'permanent');
         await clickQuickGrant(3, 'interactive', 1440);
+        const temporaryGrant = await grantFor();
+        const siteSetting = await request({
+          type: 'remote-current-site',
+          windowId: billingTab.windowId,
+        });
+        assert.equal(siteSetting.value.expiresAt, temporaryGrant.expiresAt);
+        await panelClick(section + '-summary button');
+        await eventually(() =>
+          previewPanel(`document.querySelector('${section}-form button[type="submit"]')?.disabled`),
+        );
+        await panelClick(section + '-summary button');
+        assert.equal((await grantFor()).expiresAt, temporaryGrant.expiresAt);
         await saveMode('denied', '1440');
 
         const beforeReadGrant = chatMessages.length;
@@ -2098,10 +2119,11 @@ try {
       assert.ok(request.request.execution.tools.some(({ name }) => name === 'close-tab'));
       let execution = await act('tabs');
       const tabs = execution.results[0].result.tabs;
-      for (const id of [existing.id, other.id, historical, restricted.id])
+      for (const id of [existing.id, other.id, historical])
         assert.equal(tabs.find((tab) => tab.id === id)?.closable, true);
       const blocked = tabs.find((tab) => tab.id === restricted.id);
       assert.equal(blocked.restricted, true);
+      assert.equal(blocked.closable, false);
       assert.equal(blocked.url, undefined);
       assert.equal(blocked.title, undefined);
       assert.equal(
@@ -2134,13 +2156,13 @@ try {
       assert.equal(await pageExists(other.id), false);
       assert.equal(execution.observation.target.id, existing.id);
       execution = await act('close-tab', { tabId: restricted.id });
-      assert.equal(execution.results[0].result.closed, true);
-      assert.equal(await pageExists(restricted.id), false);
+      assert.equal(execution.results[0].error.code, 'BLOCKED_URL');
+      assert.equal(await pageExists(restricted.id), true);
       execution = await act('close-tab', { tabId: existing.id });
       assert.equal(execution.results[0].result.controlEnded, true);
       assert.equal(await pageExists(existing.id), false);
       await finishLoop(request, 'The requested tabs are closed.');
-      await previewPanel(`chrome.tabs.remove(${internal.id})`);
+      await previewPanel(`chrome.tabs.remove(${JSON.stringify([internal.id, restricted.id])})`);
     },
   );
   await check(

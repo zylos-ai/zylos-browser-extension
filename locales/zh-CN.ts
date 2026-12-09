@@ -10,6 +10,8 @@ export default {
   currentSiteTaskBlocked: '当前任务遇到了站点权限限制。',
   currentSiteNeedsRead: '当前任务至少需要只读权限。',
   currentSiteNeedsActions: '当前任务需要此站点的操作权限。',
+  currentSiteDefaultRule: '当前按默认规则生效。保存会为此站点创建自定义规则。',
+  currentSiteExpiresAt: '当前权限到期时间：{time}',
   currentSiteLongTerm: '长期',
   currentSiteSavedMinutes: '{minutes} 分钟',
   currentSiteDeniedUntilChanged: '保存后，禁止访问会持续到你手动修改。',

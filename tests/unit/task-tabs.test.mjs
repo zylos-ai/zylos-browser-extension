@@ -703,6 +703,41 @@ test('close-tab lists and closes user tabs as well as tabs created by the task',
   assert.equal(s.tabs.size, 0);
 });
 
+test('close-tab respects denied and read-only policies and rechecks a navigated tab', async () => {
+  const s = await fixture();
+  const { initializeSiteAccess, grantSiteAccess } = await import('../../utils/site-access');
+  await initializeSiteAccess('tab-close-test');
+  await grantSiteAccess('https://readonly.example', 'read-only', null);
+  s.tabs.get(1).url = 'https://example.com/billing';
+  s.tabs.get(2).url = 'https://readonly.example/draft';
+  const listed = (await s.command({ op: 'tabs' })).tabs;
+  assert.deepEqual(
+    listed.map(({ id, closable }) => [id, closable]),
+    [
+      [1, false],
+      [2, false],
+    ],
+  );
+  assert.equal(listed[0].url, undefined);
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: 1 }),
+    (error) => error.code === 'BLOCKED_URL' && error.message === 'BLOCKED_URL',
+  );
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: 2 }),
+    (error) => error.code === 'SITE_READ_ONLY',
+  );
+
+  s.tabs.get(1).url = 'https://example.com/ordinary';
+  assert.equal((await s.command({ op: 'tabs' })).tabs[0].closable, true);
+  s.tabs.get(1).url = 'https://example.com/billing';
+  await assert.rejects(
+    s.command({ op: 'close-tab', tabId: 1 }),
+    (error) => error.code === 'BLOCKED_URL',
+  );
+  assert.deepEqual([...s.tabs.keys()], [1, 2]);
+});
+
 test('close-tab accepts a moved tab explicitly and reports closing the last task tab', async () => {
   const s = await fixture();
   await s.start();
