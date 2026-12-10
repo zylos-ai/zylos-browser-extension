@@ -121,6 +121,8 @@ export function CurrentSiteAccess({
 
   const savedDuration = site.durationMinutes;
   const defaultRule = savedDuration === undefined && site.expiresAt === undefined;
+  if (defaultRule && site.mode === 'interactive') return null;
+
   const unchanged =
     editing?.hasSavedRule === true &&
     editing.mode === mode &&

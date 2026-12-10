@@ -177,6 +177,36 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test.each([
+  { mode: 'interactive', visible: false },
+  { mode: 'read-only', visible: true },
+  { mode: 'denied', visible: true },
+  { mode: 'interactive', expiresAt: null, durationMinutes: null, visible: true },
+])(
+  'shows current site access for a restriction or saved rule ($mode, $visible)',
+  async ({ visible, ...setting }) => {
+    send.mockImplementation(async (request: { type: string }) => ({
+      ok: true,
+      value:
+        request.type === 'remote-current-site'
+          ? {
+              target: {
+                windowId: 1,
+                tabId: 3,
+                documentId: 'document',
+                origin: 'https://example.com',
+                connection: 'connection',
+              },
+              ...setting,
+            }
+          : state,
+    }));
+    await mount();
+    expect(send).toHaveBeenCalledWith({ type: 'remote-current-site', windowId: 1 });
+    expect(!!container.querySelector('.current-site-access')).toBe(visible);
+  },
+);
+
 test('restored status uses the connected header and does not replay after reopening the panel', async () => {
   state.recovery = 'restored';
   await mount();
