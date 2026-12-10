@@ -11,6 +11,12 @@ import {
 } from './cdp-diagnostics';
 import { NetworkActivity, waitForStablePage } from './page-stability';
 import {
+  NetworkObservation,
+  pageOrigin,
+  NETWORK_BODY_BUFFERS,
+  NETWORK_TIMING_BUFFERS,
+} from './network-observation';
+import {
   frameEvent,
   frameSessions,
   enableFrames,
@@ -22,6 +28,7 @@ import {
 import {
   isSiteUrlBlocked as isBlockedUrl,
   siteAccessMode,
+  siteAccessRevision,
   assertSiteAction,
   recordSiteAccess,
 } from '../site-access';
@@ -289,6 +296,7 @@ function suspendControl(refused?: {
   };
   lease.refs = new Map(refs);
   recovery = lease;
+  clearNetworkObservation();
   grant = null;
   cursor = null;
   parked = true;
@@ -380,6 +388,58 @@ function controlEndReason(
 }
 const refs = new Map<string, ElementRef>();
 const networkActivity = new NetworkActivity();
+let networkAllowed = false;
+let networkRevision = 0;
+let networkObservation: NetworkObservation | undefined;
+let networkTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearNetworkObservation() {
+  networkRevision++;
+  const previous = networkObservation;
+  networkObservation = undefined;
+  clearTimeout(networkTimer);
+  return previous;
+}
+
+export function stopNetworkObservation() {
+  const previous = clearNetworkObservation();
+  if (!previous) return;
+  publish();
+  void serial(async () => {
+    if (!networkObservation && grant?.id === previous.tabId)
+      await diagnosticSend({ tabId: previous.tabId }, 'Network.enable', NETWORK_TIMING_BUFFERS);
+  }).catch(() => {});
+}
+
+export function setNetworkObservationAllowed(enabled: boolean) {
+  networkAllowed = enabled;
+  if (!enabled) stopNetworkObservation();
+}
+
+function activeNetworkObservation() {
+  const observation = networkObservation;
+  if (
+    observation &&
+    (!networkAllowed ||
+      observation.expiresAt <= Date.now() ||
+      grant?.id !== observation.tabId ||
+      control?.tabId !== observation.tabId ||
+      pageOrigin(grant.url) !== observation.origin ||
+      siteAccessRevision() !== observation.siteRevision ||
+      siteAccessMode(grant.url) !== 'interactive')
+  ) {
+    stopNetworkObservation();
+    return;
+  }
+  return observation;
+}
+
+export const networkObservationRevision = () => networkRevision;
+
+export function networkObservationState() {
+  const observation = networkObservation;
+  return observation && { origin: observation.origin, expiresAt: observation.expiresAt };
+}
 let pendingScroll: Target | undefined;
 let dialog: {
   tabId: number;
@@ -660,6 +720,7 @@ export async function useExistingTab(
 async function detachCurrent(strict = false) {
   grantedDocument = undefined;
   networkActivity.clear();
+  clearNetworkObservation();
   const old = grant;
   clearFrameSessions();
   dialog = null;
@@ -1020,6 +1081,7 @@ function dropGrant() {
   grantedDocument = undefined;
   dialog = null;
   networkActivity.clear();
+  clearNetworkObservation();
   clearFrameSessions();
   invalidate('debugger_detach');
   publish();
@@ -1119,6 +1181,7 @@ export function initializeExecutor() {
     }
 
     cursor = null; // The visual's short TTL also cleans up after external detachment.
+    clearNetworkObservation();
     grant = null;
 
     invalidate('debugger_detach');
@@ -1144,6 +1207,8 @@ export function initializeExecutor() {
     networkActivity.event(childSource.sessionId || '', method, params);
     frameEvent(childSource, method, params, valid);
     if (duringRecovery) return;
+    if (!childSource.sessionId && method.startsWith('Network.'))
+      activeNetworkObservation()?.event(method, params);
     if (method === 'Input.dragIntercepted') dragData = (params as { data: unknown }).data;
     if (method === 'Page.javascriptDialogOpening') {
       const p = params as { type: string; message: string; defaultPrompt?: string };
@@ -1171,6 +1236,7 @@ export function initializeExecutor() {
       if (!allowed(frame.url)) refreshTaskTarget();
       else {
         grant.url = frame.url;
+        activeNetworkObservation();
         changed(currentGrant());
       }
     }
@@ -2639,6 +2705,76 @@ async function executeInternal(
     // First appearance, same-position actions and reduced motion resolve immediately.
     await showCursor(action, point, true);
     check();
+  }
+  if (command.op === 'network-stop') {
+    stopNetworkObservation();
+    return { observing: false };
+  }
+  if (command.op === 'network-start') {
+    return serial(async () => {
+      check();
+      if (!networkAllowed) fail('NETWORK_DISABLED', 'Enable network observation in Settings');
+      const existing = activeNetworkObservation();
+      if (existing) return { observing: true, origin: existing.origin };
+      const origin = pageOrigin(lease.url);
+      if (!origin) fail('UNSUPPORTED_PAGE');
+      const revision = siteAccessRevision();
+      const captureRevision = networkRevision;
+      const frame = (await actionCdp('Page.getFrameTree')).frameTree?.frame;
+      if (!frame?.id || pageOrigin(frame.url) !== origin) fail('PAGE_CHANGED');
+      const observation = new NetworkObservation(
+        lease.id,
+        origin,
+        frame.id,
+        revision,
+        (url) => siteAccessMode(url) === 'interactive',
+      );
+      try {
+        await actionCdp('Network.enable', NETWORK_BODY_BUFFERS);
+        // Stop, permission changes or a page replacement can race the CDP reply.
+        check();
+        if (
+          !networkAllowed ||
+          revision !== siteAccessRevision() ||
+          captureRevision !== networkRevision ||
+          pageOrigin(lease.url) !== origin
+        )
+          fail('NETWORK_SCOPE_CHANGED', 'Network observation scope changed before it started');
+      } catch (error) {
+        if (grant === lease && !networkObservation)
+          await withDeadline(
+            diagnosticSend({ tabId: lease.id }, 'Network.enable', NETWORK_TIMING_BUFFERS),
+            1500,
+            'Restore network timing buffers',
+          ).catch(() => {});
+        throw error;
+      }
+      networkObservation = observation;
+      networkTimer = setTimeout(stopNetworkObservation, observation.expiresAt - Date.now());
+      publish();
+      return { observing: true, origin };
+    });
+  }
+  if (command.op === 'network-requests' || command.op === 'network-read') {
+    const observation = activeNetworkObservation();
+    if (!observation) fail('NETWORK_INACTIVE', 'Start observation before the relevant request');
+    const validate = () => {
+      check();
+      if (activeNetworkObservation() !== observation)
+        fail('NETWORK_SCOPE_CHANGED', 'Network observation ended before results were returned');
+    };
+    const getBody = async (requestId: string) => {
+      validate();
+      const value = await actionCdp('Network.getResponseBody', { requestId });
+      validate();
+      return value;
+    };
+    const result =
+      command.op === 'network-read'
+        ? await observation.read(command.id, command.fields, command.offset, getBody)
+        : await observation.list(command.path, command.contains, getBody);
+    validate();
+    return result;
   }
   const actions = new PageActions({
     send: actionCdp,

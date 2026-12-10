@@ -41,6 +41,21 @@ export const actionParams = {
   screenshot: z.object({}).strict(),
   click: z.object({ ...target, modifiers }).strict(),
   'click-and-copy': z.object({ ref }).strict(),
+  'network-start': z.object({}).strict(),
+  'network-stop': z.object({}).strict(),
+  'network-requests': z
+    .object({
+      path: z.string().min(1).max(160).optional(),
+      contains: z.string().min(1).max(160).optional(),
+    })
+    .strict(),
+  'network-read': z
+    .object({
+      id: z.string().uuid(),
+      fields: z.array(z.string().min(1).max(160)).min(1).max(12).optional(),
+      offset: z.number().int().min(0).max(24000).default(0),
+    })
+    .strict(),
   hover: z.object(target).strict(),
   'double-click': z.object({ ...target, modifiers }).strict(),
   'right-click': z.object({ ...target, modifiers }).strict(),
@@ -155,6 +170,10 @@ export const commandSchema = z
     actionParams.screenshot.extend({ op: z.literal('screenshot') }),
     actionParams.click.extend({ op: z.literal('click') }),
     actionParams['click-and-copy'].extend({ op: z.literal('click-and-copy') }),
+    actionParams['network-start'].extend({ op: z.literal('network-start') }),
+    actionParams['network-stop'].extend({ op: z.literal('network-stop') }),
+    actionParams['network-requests'].extend({ op: z.literal('network-requests') }),
+    actionParams['network-read'].extend({ op: z.literal('network-read') }),
     actionParams.hover.extend({ op: z.literal('hover') }),
     actionParams['double-click'].extend({ op: z.literal('double-click') }),
     actionParams['right-click'].extend({ op: z.literal('right-click') }),

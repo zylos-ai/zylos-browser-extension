@@ -414,6 +414,12 @@ export function RemotePanel() {
           onSiteAccessChange={(command) => void action(command)}
           pending={pending !== null}
           onToggle={() => void action({ type: 'remote-set-enabled', enabled: !state.enabled })}
+          onNetworkToggle={() =>
+            void action({
+              type: 'remote-network-set-enabled',
+              enabled: !state.networkObservationEnabled,
+            })
+          }
           onCompatibilityToggle={() =>
             void action({
               type: 'remote-compatibility-set-enabled',
@@ -461,6 +467,21 @@ export function RemotePanel() {
               </span>
               <button className="btn btn-ghost" onClick={() => setScreen('connect')}>
                 {t('connectionSettings')}
+              </button>
+            </div>
+          )}
+          {state.networkObservation && (
+            <div className="offline-notice" role="status">
+              <span>
+                {t('networkObservationActive')} · {state.networkObservation.origin}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={pending !== null}
+                onClick={() => void action({ type: 'remote-network-stop' })}
+              >
+                {t('networkObservationStop')}
               </button>
             </div>
           )}

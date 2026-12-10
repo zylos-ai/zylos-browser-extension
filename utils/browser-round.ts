@@ -10,6 +10,7 @@ import {
   autoRecoverControl,
   restoreRecoveredRefs,
   PAGE_STATE_NOTE,
+  networkObservationRevision,
 } from './automation/executor';
 import type { LoopAction, RoundResult } from './browser-loop';
 import { consumeRecoveredWithoutInput } from './automation/input-checkpoint';
@@ -24,6 +25,7 @@ type Call = (
   timeoutMs?: number,
 ) => Promise<unknown>;
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const networkReads = new Set(['network-requests', 'network-read']);
 const reads = new Set(['find', 'inspect', 'frames', 'observe', 'wait-for-page']);
 const navigations = new Set([
   'open',
@@ -385,7 +387,21 @@ async function executeRound(
       };
     }
   }
-  const results: unknown[] = [];
+  const results: Array<{ method?: string; status: string; [key: string]: unknown }> = [];
+  const captureRevision = actions.some(({ method }) => networkReads.has(method))
+    ? networkObservationRevision()
+    : undefined;
+  const output = (value: (typeof results)[number]) => {
+    if (value.status !== 'success' || !value.method || !networkReads.has(value.method))
+      return value;
+    if (networkObservationRevision() === captureRevision) return value;
+    failed = true;
+    return {
+      method: value.method,
+      status: 'error',
+      error: { code: 'NETWORK_SCOPE_CHANGED', message: 'Observation ended before delivery' },
+    };
+  };
   let failed = false;
   let suppliedObservation: unknown;
   for (let i = 0; i < actions.length; i++) {
@@ -453,7 +469,7 @@ async function executeRound(
     return {
       mode: 'reading',
       observation: { available: false, reason: 'No selected task page' },
-      results,
+      results: results.map(output),
       failed,
     };
   let observation: unknown = suppliedObservation;
@@ -509,7 +525,9 @@ async function executeRound(
       tabs,
       target: currentGrant(),
     },
-    results: results.map(bounded),
+    results: results.map((value) =>
+      value.method && networkReads.has(value.method) ? output(value) : bounded(value),
+    ),
     failed,
   };
 }

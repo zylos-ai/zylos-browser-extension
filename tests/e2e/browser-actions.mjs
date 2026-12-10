@@ -66,7 +66,32 @@ function cdpClient(ws) {
     });
 }
 const copiedNote = `https://example.test/note/${randomUUID()}`;
+const networkLinks = [
+  `https://example.test/listing/${randomUUID()}`,
+  `https://example.test/listing/${randomUUID()}`,
+];
+const privateNetworkValue = 'fixture-secret-' + randomUUID();
 function fixture(url, port) {
+  if (url.startsWith('/hidden-link-list'))
+    return `<!doctype html><meta charset="utf-8"><title>Hidden link list</title>
+    <button id="next-page">下一页</button><ul id="records"></ul><p id="page" role="status"></p>
+    <script>
+    let page = 1;
+    async function load() {
+      const result = await fetch('/api/hidden-links?page=' + page + '&private=not-in-directory')
+        .then(response => response.json());
+      const row = document.createElement('li');
+      row.textContent = result.records[0].name;
+      document.querySelector('#records').replaceChildren(row);
+      document.querySelector('#page').textContent = '第 ' + page + ' 页';
+      void fetch('/billing/network-fixture');
+      void fetch(location.origin.replace('127.0.0.1', 'localhost') + '/api/foreign-fixture');
+
+      document.querySelector('#next-page').disabled = !result.hasMore;
+    }
+    document.querySelector('#next-page').addEventListener('click', () => { page++; void load(); });
+    void load();
+    </script>`;
   if (url.startsWith('/copy-note'))
     return `<!doctype html><meta charset="utf-8"><title>Copy note fixture</title>
     <button id="copy-note">复制笔记链接</button>
@@ -204,6 +229,28 @@ body{font:16px sans-serif;margin:20px}button,input,select{margin:5px;padding:8px
 }
 try {
   site = http.createServer((req, res) => {
+    if (['/api/foreign-fixture', '/billing/network-fixture'].includes(req.url)) {
+      res.setHeader('content-type', 'application/json');
+      res.setHeader('access-control-allow-origin', '*');
+      return res.end(JSON.stringify({ link: 'excluded-fixture-value' }));
+    }
+    if (req.url.startsWith('/api/hidden-links')) {
+      const index = new URL(req.url, 'http://localhost').searchParams.get('page') === '2' ? 1 : 0;
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      res.setHeader('cache-control', 'no-store');
+      return res.end(
+        JSON.stringify({
+          records: [
+            {
+              name: ['测试条目甲', '测试条目乙'][index],
+              link: networkLinks[index],
+              accessToken: privateNetworkValue,
+            },
+          ],
+          hasMore: index === 0,
+        }),
+      );
+    }
     if (req.url.startsWith('/delayed-data')) {
       const ms = Math.min(
         8000,
@@ -499,6 +546,94 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
+  await check('network observation finds links hidden in paginated JSON', async () => {
+    let request = await askLoop('Find every link in the paginated list by observing its requests.');
+    const action = async (method, params = {}) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+    const extracted = (execution, method) => {
+      const result = execution.results.find((item) => item.method === method);
+      assert.equal(result?.status, 'success', JSON.stringify(result));
+      return result.result;
+    };
+    const setting = async (enabled) =>
+      previewPanel(
+        `chrome.runtime.sendMessage(${JSON.stringify({
+          type: 'remote-network-set-enabled',
+          enabled,
+        })})`,
+      );
+    assert.equal((await panelState()).networkObservationEnabled, false);
+    await action('open', { url: url + 'hidden-link-list' });
+    const disabled = await action('network-start');
+    assert.equal(disabled.results[0].error.code, 'NETWORK_DISABLED');
+    assert.equal((await setting(true)).ok, true);
+    assert.equal((await panelState()).networkObservationEnabled, true);
+
+    const starting = extracted(await action('network-start'), 'network-start');
+    assert.equal(starting.observing, true);
+    assert.equal((await panelState()).networkObservation.origin, new URL(url).origin);
+    assert.deepEqual(extracted(await action('network-requests'), 'network-requests').requests, []);
+
+    const reloaded = await action('reload');
+    assert.match(reloaded.observation.page.text, /测试条目甲/);
+    assert.ok(!JSON.stringify(reloaded).includes(networkLinks[0]));
+    const eligible = extracted(await action('network-requests'), 'network-requests');
+    assert.deepEqual(
+      eligible.requests.map((request) => request.path),
+      ['/api/hidden-links'],
+    );
+    const search = { path: '/api/hidden-links', contains: '测试条目甲' };
+    const directory = extracted(await action('network-requests', search), 'network-requests');
+    assert.equal(directory.requests.length, 1, JSON.stringify(directory));
+    assert.equal(directory.requests[0].path, '/api/hidden-links');
+    assert.ok(!JSON.stringify(directory).includes('not-in-directory'));
+    const firstId = directory.requests[0].id;
+    const paths = extracted(await action('network-read', { id: firstId }), 'network-read');
+    assert.ok(paths.fields.includes('/records/*/link'), JSON.stringify(paths));
+    assert.ok(!paths.fields.some((path) => path.includes('accessToken')));
+    const fields = ['name', '/records/*/link', 'hasMore', 'accessToken'];
+    const first = extracted(await action('network-read', { id: firstId, fields }), 'network-read');
+    assert.ok(first.values.some(({ value }) => value === networkLinks[0]));
+    assert.ok(first.values.some(({ value }) => value === true));
+    assert.ok(!JSON.stringify(first).includes(privateNetworkValue));
+    assert.equal(first.nextOffset, null);
+
+    await action('click', { ref: refIn(request, '下一页') });
+    const secondDirectory = extracted(
+      await action('network-requests', {
+        path: '/api/hidden-links',
+        contains: '测试条目乙',
+      }),
+      'network-requests',
+    );
+    assert.equal(secondDirectory.requests.length, 1);
+    const secondId = secondDirectory.requests[0].id;
+    assert.notEqual(secondId, firstId);
+    const second = extracted(
+      await action('network-read', { id: secondId, fields }),
+      'network-read',
+    );
+    assert.ok(second.values.some(({ value }) => value === networkLinks[1]));
+    assert.ok(second.values.some(({ value }) => value === false));
+
+    const stopped = await previewPanel("chrome.runtime.sendMessage({type:'remote-network-stop'})");
+    assert.equal(stopped.ok, true);
+    assert.equal((await panelState()).networkObservation, undefined);
+    const afterStop = await action('network-read', { id: secondId, fields });
+    assert.equal(afterStop.results[0].error.code, 'NETWORK_INACTIVE');
+    extracted(await action('network-start'), 'network-start');
+    assert.equal((await setting(false)).ok, true);
+    assert.equal((await panelState()).networkObservation, undefined);
+    assert.equal((await action('network-requests')).results[0].error.code, 'NETWORK_INACTIVE');
+    const links = [first, second].flatMap((result) =>
+      result.values.filter(({ path }) => path.endsWith('/link')).map(({ value }) => value),
+    );
+    assert.deepEqual(links, networkLinks);
+    await finishLoop(request, links.join('\n'));
+  });
   await check('click and copy returns the current page write through the Agent relay', async () => {
     let request = await askLoop('Open the note fixture and retrieve the copied note link.');
     const action = async (method, params) => {
