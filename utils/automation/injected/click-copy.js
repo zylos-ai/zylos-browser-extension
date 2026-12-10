@@ -16,6 +16,7 @@ function watchClipboardWrite() {
   let result = null;
   let timeout;
   let closed = false;
+  let discarded = false;
 
   function collectSensitiveValues() {
     if (incomplete) return;
@@ -32,18 +33,36 @@ function watchClipboardWrite() {
           if (node.shadowRoot) roots.add(node.shadowRoot);
           if (node.tagName !== 'INPUT') continue;
           const { password, otp } = classifySensitiveField(node);
-          if ((password || otp) && node.value && node.value.length <= 8192) {
-            sensitiveValues.add(node.value.trim());
-            if (sensitiveValues.size > 256) {
-              incomplete = true;
-              return;
-            }
+          if (!password && !otp) continue;
+          const value = node.value.trim();
+          if (value.length > 8192) {
+            incomplete = true;
+            return;
+          }
+          if (value) sensitiveValues.add(value);
+          if (sensitiveValues.size > 256) {
+            incomplete = true;
+            return;
           }
         }
       }
     } catch {
       incomplete = true;
     }
+  }
+
+  function suppress(text) {
+    if (discarded || incomplete) return true;
+    const normalized = text.trim();
+    for (const value of sensitiveValues) {
+      if (
+        value === normalized ||
+        (value.length >= 6 && normalized.includes(value)) ||
+        (normalized.length >= 6 && value.includes(normalized))
+      )
+        return true;
+    }
+    return false;
   }
 
   collectSensitiveValues();
@@ -61,7 +80,7 @@ function watchClipboardWrite() {
     let captured = null;
     if (typeof args[0] === 'string' && args[0].length <= 8192) {
       collectSensitiveValues();
-      if (!incomplete && !sensitiveValues.has(args[0].trim())) captured = args[0];
+      if (!suppress(args[0])) captured = args[0];
     }
     const write = Reflect.apply(original, this, args);
     result = Promise.resolve(write).then(
@@ -71,10 +90,9 @@ function watchClipboardWrite() {
     return write;
   }
 
-  function close() {
+  function stopWatching() {
     if (closed) return;
     closed = true;
-    sensitiveValues.clear();
     clearTimeout(timeout);
     frame.removeEventListener('click', onClick, true);
     // Preserve any update the page made while the click was handling.
@@ -84,6 +102,13 @@ function watchClipboardWrite() {
     }
   }
 
+  function discard() {
+    discarded = true;
+    sensitiveValues.clear();
+    result = null;
+    stopWatching();
+  }
+
   try {
     Object.defineProperty(clipboard, 'writeText', {
       configurable: true,
@@ -91,24 +116,30 @@ function watchClipboardWrite() {
       value: writeText,
     });
   } catch {
+    sensitiveValues.clear();
     return null;
   }
   frame.addEventListener('click', onClick, true);
-  timeout = setTimeout(close, 3000);
+  timeout = setTimeout(discard, 3000);
 
   return async function (read) {
-    close();
-    if (!read || attempts !== 1) return null;
     let readTimeout;
     try {
-      return await Promise.race([
+      if (!read || closed || attempts !== 1) return null;
+      stopWatching();
+      collectSensitiveValues();
+      const text = await Promise.race([
         result,
         new Promise((resolve) => {
           readTimeout = setTimeout(() => resolve(null), 750);
         }),
       ]);
+      if (typeof text !== 'string') return null;
+      collectSensitiveValues();
+      return suppress(text) ? null : text;
     } finally {
       clearTimeout(readTimeout);
+      discard();
     }
   };
 }

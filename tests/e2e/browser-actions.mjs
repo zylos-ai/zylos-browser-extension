@@ -81,6 +81,13 @@ const privateNetworkFields = [
   'cvv',
   'cardNumber',
   'pin',
+  'sessionKey',
+  'auth',
+  'signature',
+  'authCode',
+  'pinCode',
+  'securityCode',
+  'session_key',
 ];
 function fixture(url, port) {
   if (url.startsWith('/hidden-link-list'))
@@ -607,12 +614,19 @@ try {
     const paths = extracted(await action('network-read', { id: firstId }), 'network-read');
     assert.ok(paths.fields.includes('/records/*/link'), JSON.stringify(paths));
     assert.ok(!paths.fields.some((path) => privateNetworkFields.includes(path.split('/').at(-1))));
-    const fields = ['name', '/records/*/link', 'hasMore', ...privateNetworkFields];
+    const fields = ['name', '/records/*/link', 'hasMore'];
     const first = extracted(await action('network-read', { id: firstId, fields }), 'network-read');
     assert.ok(first.values.some(({ value }) => value === networkLinks[0]));
     assert.ok(first.values.some(({ value }) => value === true));
     assert.ok(!JSON.stringify(first).includes(privateNetworkValue));
     assert.equal(first.nextOffset, null);
+    for (const requested of [privateNetworkFields.slice(0, 12), privateNetworkFields.slice(12)]) {
+      const redacted = extracted(
+        await action('network-read', { id: firstId, fields: requested }),
+        'network-read',
+      );
+      assert.deepEqual(redacted.values, []);
+    }
 
     await action('click', { ref: refIn(request, '下一页') });
     const secondDirectory = extracted(
@@ -762,17 +776,22 @@ try {
         await waitOrigin(origin(billing));
         const blocked = await access();
         assert.ok(blocked);
-        const expected = await request({
-          type: 'remote-current-site',
-          windowId: billingTab.windowId,
+        const expected = await eventually(async () => {
+          const current = await request({
+            type: 'remote-current-site',
+            windowId: billingTab.windowId,
+          });
+          return (
+            current.value?.target.tabId === billingTab.id &&
+            current.value.mode === 'denied' &&
+            current
+          );
         });
-        assert.equal(expected.value.mode, 'denied');
         await panelClick(section + '-summary button');
-        assert.equal(
-          await previewPanel(
-            `document.querySelector('${section}-form button[type="submit"]').disabled`,
+        await eventually(() =>
+          previewPanel(
+            `document.querySelector('${section}-form button[type="submit"]')?.disabled === false`,
           ),
-          false,
         );
         assert.equal(await grantFor(), undefined);
         await panelClick(section + '-summary button');

@@ -29,8 +29,79 @@ function prepare() {
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+test.each([
+  { value: 'fixture-value', text: 'Label: fixture-value!', expected: null },
+  { value: 'fixture-value', text: '  fixture  ', expected: null },
+  { value: ' 1234 ', text: '1234', expected: null },
+  { value: '1234', text: 'Record 1234', expected: 'Record 1234' },
+])(
+  'filters exact and sufficiently long substring matches for $text',
+  async ({ value, text, expected }) => {
+    const { clipboard, start } = prepare();
+    const field = document.body.appendChild(document.createElement('input'));
+    field.type = 'password';
+    field.value = value;
+    const { click, read } = start();
+    click();
+    await clipboard.writeText(text);
+    expect(await read(true)).toBe(expected);
+  },
+);
+
+test('checks the protected fields again before returning a settled write', async () => {
+  const { clipboard, original, start } = prepare();
+  let settle!: () => void;
+  original.mockImplementationOnce(() => new Promise((resolve) => (settle = resolve)));
+  const { click, read } = start();
+  click();
+  const write = clipboard.writeText('Result: fixture-value');
+  const captured = read(true);
+  const field = document.body.appendChild(document.createElement('input'));
+  field.autocomplete = 'one-time-code';
+  field.value = 'fixture-value';
+  settle();
+  await write;
+  expect(await captured).toBeNull();
+});
+
+test('withholds the result when the final scan fails', async () => {
+  const { clipboard, start } = prepare();
+  const { click, read } = start();
+  click();
+  await clipboard.writeText('ordinary');
+  vi.spyOn(document, 'createTreeWalker').mockImplementation(() => {
+    throw new Error('scan unavailable');
+  });
+  expect(await read(true)).toBeNull();
+});
+
+test('withholds text if the number of protected values exceeds the capture budget', async () => {
+  const { clipboard, start } = prepare();
+  for (let index = 0; index < 257; index++) {
+    const field = document.body.appendChild(document.createElement('input'));
+    field.type = 'password';
+    field.value = `fixture-${index}`;
+  }
+  const { click, read } = start();
+  click();
+  await clipboard.writeText('ordinary');
+  expect(await read(true)).toBeNull();
+});
+
+test('does not return a stale value after capture expires', async () => {
+  vi.useFakeTimers();
+  const { clipboard, original, start } = prepare();
+  const { click, read } = start();
+  click();
+  await clipboard.writeText('expired');
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await read(true)).toBeNull();
+  expect(clipboard.writeText).toBe(original);
 });
 
 test.each([
