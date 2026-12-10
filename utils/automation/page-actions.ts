@@ -9,8 +9,7 @@ import {
   siteOtpAllowed,
 } from '../site-access';
 import { rememberOtpSecret } from '../otp-secrets';
-import clickCopy from './injected/click-copy.js?raw';
-import domAction from './injected/dom-action.js?raw';
+import { clickCopy, domAction } from './injected-functions';
 import pageQuery from './injected/page-query.js?raw';
 import pageReadiness from './injected/page-readiness.js?raw';
 import type { PageProbe } from './page-stability';

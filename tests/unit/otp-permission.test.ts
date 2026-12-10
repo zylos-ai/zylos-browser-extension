@@ -1,7 +1,7 @@
 // Owner-allowed one-time-code entry (#54): policy gate, injected enforcement,
 // end-to-end fill, Agent instruction switch and diagnostics redaction.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import source from '../../utils/automation/injected/dom-action.js?raw';
+import { domAction as source } from '../../utils/automation/injected-functions';
 import guide from '../../agent/decision-guide.md?raw';
 
 const domAction = (0, eval)(`(${source})`) as (

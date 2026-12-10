@@ -71,6 +71,17 @@ const networkLinks = [
   `https://example.test/listing/${randomUUID()}`,
 ];
 const privateNetworkValue = 'fixture-secret-' + randomUUID();
+const privateNetworkFields = [
+  'accessToken',
+  'otpCode',
+  'smsCode',
+  'verifyCode',
+  'sid',
+  'session',
+  'cvv',
+  'cardNumber',
+  'pin',
+];
 function fixture(url, port) {
   if (url.startsWith('/hidden-link-list'))
     return `<!doctype html><meta charset="utf-8"><title>Hidden link list</title>
@@ -244,7 +255,9 @@ try {
             {
               name: ['测试条目甲', '测试条目乙'][index],
               link: networkLinks[index],
-              accessToken: privateNetworkValue,
+              ...Object.fromEntries(
+                privateNetworkFields.map((field) => [field, privateNetworkValue]),
+              ),
             },
           ],
           hasMore: index === 0,
@@ -593,8 +606,8 @@ try {
     const firstId = directory.requests[0].id;
     const paths = extracted(await action('network-read', { id: firstId }), 'network-read');
     assert.ok(paths.fields.includes('/records/*/link'), JSON.stringify(paths));
-    assert.ok(!paths.fields.some((path) => path.includes('accessToken')));
-    const fields = ['name', '/records/*/link', 'hasMore', 'accessToken'];
+    assert.ok(!paths.fields.some((path) => privateNetworkFields.includes(path.split('/').at(-1))));
+    const fields = ['name', '/records/*/link', 'hasMore', ...privateNetworkFields];
     const first = extracted(await action('network-read', { id: firstId, fields }), 'network-read');
     assert.ok(first.values.some(({ value }) => value === networkLinks[0]));
     assert.ok(first.values.some(({ value }) => value === true));
@@ -867,7 +880,16 @@ try {
 
         await panelClick(section + '-summary button');
         otherTab = await makeTab(other);
-        await waitOrigin(origin(other));
+        await eventually(async () => {
+          const current = await request({
+            type: 'remote-current-site',
+            windowId: otherTab.windowId,
+          });
+          return (
+            current.value?.target.origin === origin(other) && current.value?.mode === 'interactive'
+          );
+        });
+        await eventually(() => previewPanel(`!document.querySelector('${section}')`));
         assert.equal(await previewPanel(`!!document.querySelector('${section}-form')`), false);
         const stale = await request({
           type: 'remote-current-site-grant',

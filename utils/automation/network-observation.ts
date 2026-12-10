@@ -30,7 +30,7 @@ type Leaf = {
 type Body = { body?: unknown; base64Encoded?: boolean };
 type ReadBody = (id: string) => Promise<Body>;
 const secretKey =
-  /authorization|cookie|token|password|passwd|passphrase|secret|credential|apikey|privatekey|verificationcode|^otp$|^csrf$|^xsrf$/i;
+  /authorization|cookie|token|password|passwd|passphrase|secret|credential|apikey|privatekey|verificationcode|verifycode|smscode|otpcode|cardnumber|^otp$|^sid$|^session$|^sessionid$|^cvv2?$|^cvc2?$|^csc$|^pin$|^csrf$|^xsrf$/i;
 const scalarSecret =
   /(?:^|[?&#;\s])(?:access[_-]?token|refresh[_-]?token|token|api[_-]?key|signature|password|session[_-]?id|code|xsec_token|x-s|x-t)=|\bBearer\s+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./i;
 

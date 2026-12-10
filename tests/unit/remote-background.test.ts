@@ -260,6 +260,19 @@ describe('decision transport background', () => {
       accessLevel: 'TRUSTED_CONTEXTS',
     });
   });
+
+  it('keeps network observation off for existing configurations and resets it on recipient change', async () => {
+    await bootConnected();
+    expect((await state()).networkObservationEnabled).toBe(false);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(false);
+    expect((await ask({ type: 'remote-network-set-enabled', enabled: true })).ok).toBe(true);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(true);
+    expect(
+      (await ask({ type: 'remote-save', relayUrl: 'wss://other.example/ext', key: KEY })).ok,
+    ).toBe(true);
+    expect((await state()).networkObservationEnabled).toBe(false);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(false);
+  });
   it('saves only the active exact origin and reads back the effective mode', async () => {
     await bootConnected();
     const url = 'https://example.com:8443/billing?private=1';
