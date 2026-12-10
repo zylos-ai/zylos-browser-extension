@@ -67,6 +67,7 @@ export const loopMethods = [
   'switch-tab',
   'close-tab',
   'click',
+  'click-and-copy',
   'hover',
   'double-click',
   'right-click',

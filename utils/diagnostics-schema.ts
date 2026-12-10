@@ -73,6 +73,7 @@ export const diagnosticMethod = z.enum([
   'inspect',
   'frames',
   'click',
+  'click-and-copy',
   'hover',
   'double-click',
   'right-click',

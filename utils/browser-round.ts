@@ -420,7 +420,9 @@ async function executeRound(
       if (reads.has(action.method)) suppliedObservation = result;
       else if (
         navigations.has(action.method) ||
-        ['click', 'keypress', 'scroll', 'check', 'select', 'hover'].includes(action.method)
+        ['click', 'click-and-copy', 'keypress', 'scroll', 'check', 'select', 'hover'].includes(
+          action.method,
+        )
       ) {
         const settled = await settle(before, action.method, call, assertActive, requestId);
         results.push({ method: 'settle', ...settled });
@@ -575,7 +577,9 @@ async function settleLoop(
     quietSince = started;
   // Brief grace for delayed redirects/popups; no invented URL or mandatory
   // navigation. An unchanged loaded page is a valid in-page interaction.
-  const grace = ['click', 'keypress', 'check', 'select', 'hover'].includes(method) ? 650 : 250;
+  const grace = ['click', 'click-and-copy', 'keypress', 'check', 'select', 'hover'].includes(method)
+    ? 650
+    : 250;
   const getTab = (id: number) => withDeadline(chrome.tabs.get(id), TAB_LOOKUP_LIMIT_MS, 'tabs.get');
   while (Date.now() - started < 8000) {
     assertActive();
@@ -584,7 +588,7 @@ async function settleLoop(
     const control = currentControl();
     if (!control || control.sessionId !== initial.sessionId)
       throw Object.assign(new Error('Task stopped'), { code: 'STOPPED' });
-    if (before && !selectedPopup && ['click', 'keypress'].includes(method)) {
+    if (before && !selectedPopup && ['click', 'click-and-copy', 'keypress'].includes(method)) {
       const added = control.tabIds.filter((id) => !before.tabIds.includes(id));
       const candidates = (
         await Promise.all(added.map((id) => getTab(id).catch(() => null)))

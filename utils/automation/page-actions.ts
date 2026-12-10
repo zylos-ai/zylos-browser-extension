@@ -9,6 +9,7 @@ import {
   siteOtpAllowed,
 } from '../site-access';
 import { rememberOtpSecret } from '../otp-secrets';
+import clickCopy from './injected/click-copy.js?raw';
 import domAction from './injected/dom-action.js?raw';
 import pageQuery from './injected/page-query.js?raw';
 import pageReadiness from './injected/page-readiness.js?raw';
@@ -652,6 +653,47 @@ export class PageActions {
     }
     return { done: true };
   }
+  private async clickAndCopy(ref: string) {
+    const target = await this.resolve(ref);
+    await this.assertCurrentFrameAction(target.frame, 'click-and-copy');
+    const monitor = await this.io.send(
+      'Runtime.callFunctionOn',
+      { objectId: target.objectId, functionDeclaration: clickCopy, objectGroup: 'coco-browser' },
+      target.frame.sessionId,
+    );
+    const objectId = monitor.result?.objectId;
+    if (monitor.exceptionDetails || !objectId)
+      fail('COPY_UNAVAILABLE', 'Clipboard capture could not be prepared; no click was sent');
+
+    const close = (read: boolean) =>
+      this.io.send(
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration: 'function (read) { return this(read); }',
+          arguments: [{ value: read }],
+          returnByValue: true,
+          awaitPromise: read,
+        },
+        target.frame.sessionId,
+      );
+    try {
+      await this.click({ ref });
+      await this.assertCurrentFrameAction(target.frame, 'click-and-copy');
+      const response = await close(true);
+      await this.assertCurrentFrameAction(target.frame, 'click-and-copy');
+      const text = response.result?.value;
+      return {
+        done: true,
+        copiedText: !response.exceptionDetails && typeof text === 'string' ? text : null,
+      };
+    } finally {
+      await close(false).catch(() => {});
+      await this.io
+        .send('Runtime.releaseObject', { objectId }, target.frame.sessionId)
+        .catch(() => {});
+    }
+  }
   async keypress(command: Extract<Command, { op: 'keypress' }>) {
     // Keyboard input follows focus, which may be held by an inaccessible frame.
     // Fail closed if the top frame or any frame on the focus chain disallows it.
@@ -802,6 +844,8 @@ export class PageActions {
         return this.inspect(command.ref);
       case 'click':
         return this.click(command, 'left', 1, command.modifiers);
+      case 'click-and-copy':
+        return this.clickAndCopy(command.ref);
       case 'double-click':
         return this.click(command, 'left', 2, command.modifiers);
       case 'right-click':

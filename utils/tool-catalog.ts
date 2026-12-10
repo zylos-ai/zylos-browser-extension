@@ -160,6 +160,14 @@ export const toolHelp = {
       'Read toggle/selection state before clicking; leave an already-correct state alone. Do not repeat clicks, saves or submissions as verification; inspect the requested outcome.',
     ],
   },
+  'click-and-copy': {
+    description:
+      'Click a visible copy control once and return text successfully copied by that click.',
+    constraints: [
+      'Use a fresh element ref from snapshot or find. Only use this action when the user requested the copied text.',
+      'Captures a single navigator.clipboard.writeText call initiated by the target click handler. A null copiedText means the click completed but no attributable text was captured. Do not repeat automatically.',
+    ],
+  },
   hover: {
     description: 'Move the pointer to an element or viewport point without clicking.',
     constraints: [targetRule],

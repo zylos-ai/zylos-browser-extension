@@ -2,6 +2,7 @@
 // No user profile, external websites, live Agent queue, or installed browser state.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -64,7 +65,26 @@ function cdpClient(ws) {
       ws.send(JSON.stringify({ id: n, method, params, sessionId }));
     });
 }
+const copiedNote = `https://example.test/note/${randomUUID()}`;
 function fixture(url, port) {
+  if (url.startsWith('/copy-note'))
+    return `<!doctype html><meta charset="utf-8"><title>Copy note fixture</title>
+    <button id="copy-note">复制笔记链接</button>
+    <button id="no-copy">不复制</button>
+    <p id="status" role="status">就绪</p>
+    <script>
+    let count = 0;
+    document.querySelector('#copy-note').addEventListener('click', async () => {
+      count++;
+      try {
+        await navigator.clipboard.writeText(${JSON.stringify(copiedNote)});
+        document.querySelector('#status').textContent = '已复制 ' + count;
+      } catch (error) {
+        document.querySelector('#status').textContent = '复制失败 ' + error.name;
+      }
+    });
+    </script>`;
+
   if (url.startsWith('/access-pointer-parent'))
     return `<!doctype html><title>OOPIF pointer parent</title><input id="parent-input">${url.startsWith('/access-pointer-parent-scrolled') ? '<div style="height:4000px"></div>' : ''}<script>window.childClicks=0;addEventListener('message',e=>{if(e.data==='clicked')window.childClicks++;if(e.data?.type==='click-point')window.childClickPoint=e.data.point})</script><iframe style="position:absolute;left:0;top:${url.startsWith('/access-pointer-parent-scrolled') ? 2000 : 100}px;width:500px;height:300px;border:0" src="http://localhost:${port}/billing-pointer-child"></iframe>`;
   if (url.startsWith('/billing-pointer-child'))
@@ -479,6 +499,60 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
+  await check('click and copy returns the current page write through the Agent relay', async () => {
+    let request = await askLoop('Open the note fixture and retrieve the copied note link.');
+    const action = async (method, params) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+
+    const opened = await action('open', { url: url + 'copy-note' });
+    assert.ok(!JSON.stringify(opened).includes(copiedNote), 'the URL is not visible in the page');
+    const copyRef = refIn(request, '复制笔记链接');
+    const copied = await action('click-and-copy', { ref: copyRef });
+    assert.deepEqual(copied.results[0], {
+      method: 'click-and-copy',
+      status: 'success',
+      result: { done: true, copiedText: copiedNote },
+    });
+    assert.match(copied.observation.page.text, /已复制 1/);
+    const noCopyRef = refIn(request, '不复制');
+    const missed = await action('click-and-copy', { ref: noCopyRef });
+    assert.deepEqual(missed.results[0].result, { done: true, copiedText: null });
+    assert.ok(!JSON.stringify(missed).includes(copiedNote), 'the prior value cannot leak');
+    await finishLoop(request, `Copied note: ${copied.results[0].result.copiedText}`);
+    const readOnlyGrant = {
+      type: 'remote-site-access-grant',
+      origin: new URL(url).origin,
+      mode: 'read-only',
+      durationMinutes: null,
+    };
+    assert.equal(
+      (await previewPanel(`chrome.runtime.sendMessage(${JSON.stringify(readOnlyGrant)})`)).ok,
+      true,
+    );
+    request = await askLoop('Try copying from the read-only note fixture.');
+    const readOnlyPage = await action('open', { url: url + 'copy-note' });
+    assert.equal(readOnlyPage.failed, false);
+    const denied = await action('click-and-copy', {
+      ref: refIn(request, '复制笔记链接'),
+    });
+    assert.equal(denied.results[0].error.code, 'SITE_READ_ONLY');
+    assert.match(denied.observation.page.text, /就绪/);
+    await finishLoop(request, 'Copy was blocked because the site is read-only.');
+    const grant = (await panelState()).siteAccess.grants.find(
+      (entry) => entry.origin === readOnlyGrant.origin,
+    );
+    assert.equal(
+      (
+        await previewPanel(
+          `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-access-revoke', id: grant.id })})`,
+        )
+      ).ok,
+      true,
+    );
+  });
   await check(
     'current site access: short- and long-term shortcuts, policy suggestions and tab switch',
     async () => {

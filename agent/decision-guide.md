@@ -90,6 +90,11 @@ are never automatically replayed, even when observation failed. Inspect the
 actual state before considering a retry. A dispatched click is not proof that
 a goal was achieved. Page changes before input acknowledgement remain errors.
 
+When the user asks for text or a link exposed by a Copy button, use
+`click-and-copy` with the button's fresh ref. Use its returned text as page
+data. If the result is null, the click may still have happened. Report that the
+text was unavailable or use a visible source on the page.
+
 Once operating, the default observation is current-viewport accessibility text,
 clipped to visible frame regions and scrolling containers, viewport/scroll metrics,
 and task tabs. `scope: viewport` is one screen, never the whole document. When

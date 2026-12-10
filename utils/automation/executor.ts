@@ -2560,6 +2560,12 @@ async function executeInternal(
     }
     const target = { tabId: lease.id, ...(sessionId ? { sessionId } : {}) };
     const result = await boundedCdp(async () => {
+      if (
+        command.op === 'click-and-copy' &&
+        method === 'Input.dispatchMouseEvent' &&
+        params.type === 'mousePressed'
+      )
+        options?.beforeInput?.();
       if (method === 'Input.insertText') {
         options?.beforeInput?.();
         if (checkpoint) {

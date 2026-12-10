@@ -8,6 +8,7 @@
 | 选中用户发消息时的页面 | `use-current-tab`，使用初始上下文中的 `contextId`            |
 | 打开或切换页面         | `open`、`new-tab`、`switch-tab`、`back`、`forward`、`reload` |
 | 元素操作               | `click`、`double-click`、`right-click`、`hover`、`drag`      |
+| 点击并读取复制结果     | `click-and-copy`，使用页面元素引用                           |
 | 表单与键盘             | `fill`、`type`、`check`、`select`、`keypress`                |
 | 滚动                   | `scroll`，支持页面及指定容器                                 |
 | 定向读取               | `find`、`inspect`、`frames`                                  |
@@ -15,6 +16,10 @@
 | 结果与进度             | `record-findings`、`read-findings`，按任务去重保存           |
 | 视觉观察               | `observe`，返回页面与截图                                    |
 | 原生对话框             | `dialog`                                                     |
+
+`click-and-copy` 在用户要求取回复制文本时使用。它在已授权的页面点击一次，返回该点击处理器通过
+`navigator.clipboard.writeText` 成功复制的文本。没有捕获到可归因的写入时，`copiedText` 为
+`null`。此时点击可能已经生效，Agent 须依据页面反馈决定下一步。
 
 完整参数由 [tool-catalog.ts](../utils/tool-catalog.ts) 从执行校验 Schema 生成。
 决策格式与批次规则见 [browser-loop.ts](../utils/browser-loop.ts)，Agent 行为约束见
