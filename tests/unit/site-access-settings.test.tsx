@@ -406,6 +406,7 @@ it('normalizes common origin spellings and keeps the input with a specific error
     ['https://user:pw@example.com', 'siteCredentialOriginUserinfo'],
     ['https://example.com/login', 'siteCredentialOriginPath'],
     ['https://example.com/?a=1', 'siteCredentialOriginPath'],
+    ['https://*.example.com', 'siteCredentialOriginWildcard'],
   ] as const) {
     await setValue('#site-credential-origin', typed);
     await submit();
@@ -422,4 +423,13 @@ it('normalizes common origin spellings and keeps the input with a specific error
     durationMinutes: 1440,
   });
   expect(input().value).toBe('');
+  change.mockClear();
+  // A trailing dot is canonicalized the same way the background does.
+  await setValue('#site-credential-origin', 'https://example.com.');
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://example.com',
+    durationMinutes: 1440,
+  });
 });

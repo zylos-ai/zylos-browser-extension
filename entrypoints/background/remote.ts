@@ -221,6 +221,9 @@ export function startRemoteBackground() {
     publish();
   });
   let config: RemoteConfig = remoteConfigSchema.parse({});
+  // Values every diagnostics path must redact: the connection Key plus owner-allowed
+  // codes and passwords the Agent entered (#54, #68).
+  const diagnosticSecrets = () => [config.key, ...otpSecrets(), ...passwordSecrets()];
   let siteExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   let siteExpiry = 0;
   let socket: WebSocket | null = null;
@@ -371,7 +374,7 @@ export function startRemoteBackground() {
       refreshCdpDiagnostics();
       publish();
     },
-    () => [config.key, ...otpSecrets(), ...passwordSecrets()],
+    () => diagnosticSecrets(),
   );
   const shareContext = () => ({
     ...detailed.exportContext(),
@@ -428,7 +431,7 @@ export function startRemoteBackground() {
     emit: (lease, event) => {
       detailed.append(lease.token, 'background', event, lease.context);
     },
-    secrets: () => [config.key, ...otpSecrets(), ...passwordSecrets()],
+    secrets: () => diagnosticSecrets(),
     incident: (context, reason) => {
       incidents?.trigger(context, 'debugger-detach', reason);
     },
@@ -436,7 +439,7 @@ export function startRemoteBackground() {
   installDetailedRuntime(
     (event) => detailed.append(detailed.state().consent, 'background', event, detailedContext()),
     () => detailed.state().enabled,
-    () => [config.key, ...otpSecrets(), ...passwordSecrets()],
+    () => diagnosticSecrets(),
   );
   const runtimeEpoch = crypto.randomUUID();
   let resumeReady = false;
@@ -1006,7 +1009,7 @@ export function startRemoteBackground() {
                   kind: 'error',
                   level: 'error',
                   at: Date.now(),
-                  ...serializeDetail([error], [config.key, ...otpSecrets(), ...passwordSecrets()]),
+                  ...serializeDetail([error], diagnosticSecrets()),
                 },
                 { task: diagnosticOperation.task, operation: diagnosticOperation.op },
               );

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { useI18n } from './LanguageProvider';
 import type { TranslationKey } from '../utils/i18n';
+import { originSchema } from '../utils/site-access';
+import { pageUrl } from '../utils/site-rules';
 import './site-access.css';
 
 const defaultLabels: Record<string, TranslationKey> = {
@@ -44,7 +46,13 @@ export function normalizeCredentialOrigin(
     value.endsWith('#')
   )
     return { error: 'siteCredentialOriginPath' };
-  return { origin: url.origin };
+  if (url.hostname.includes('*')) return { error: 'siteCredentialOriginWildcard' };
+  // Same canonical form the background accepts (e.g. a trailing dot is dropped),
+  // so a submitted value is never silently refused after the input was cleared.
+  const origin = pageUrl(value)?.origin;
+  if (!origin || !originSchema.safeParse(origin).success)
+    return { error: 'siteCredentialOriginInvalid' };
+  return { origin };
 }
 
 export function SiteAccessSettings({

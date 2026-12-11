@@ -1976,6 +1976,58 @@ describe('decision transport background', () => {
     await flush();
     expect(ws.frames.filter((frame) => frame.type === 'agent-turn-end')).toHaveLength(1);
   });
+  it('redacts owner-allowed passwords and codes from detailed logs and action errors (#68)', async () => {
+    const { rememberPasswordSecret, rememberOtpSecret, clearPasswordSecrets, clearOtpSecrets } =
+      await import('../../utils/otp-secrets');
+    rememberPasswordSecret('PW-SECRET-68');
+    rememberOtpSecret('428913');
+    try {
+      const ws = await bootConnected();
+      await ask({ type: 'remote-detailed-set-enabled', enabled: true });
+      const token = ((await state()).detailedDiagnostics as { consent: string }).consent;
+      await ask({
+        type: 'remote-detailed-event',
+        consent: token,
+        event: {
+          kind: 'console',
+          level: 'error',
+          at: Date.now(),
+          text: 'typed PW-SECRET-68 and 428913',
+          truncated: false,
+        },
+      });
+      const first = JSON.stringify(
+        (await ask({ type: 'remote-detailed-preview', consent: token })).value,
+      );
+      expect(first).toContain('typed');
+      expect(first).not.toContain('PW-SECRET-68');
+      expect(first).not.toContain('428913');
+      const request = await selectPage(ws);
+      executor.execute.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('page said PW-SECRET-68 / 428913'), {
+          code: 'ELEMENT_ERROR',
+        });
+      });
+      await respond(ws, request, {
+        kind: 'actions',
+        actions: [{ method: 'click', params: { ref: 'e1' } }],
+      });
+      await flush();
+      const later = (await state()).detailedDiagnostics as any;
+      const reply = await ask({
+        type: 'remote-detailed-preview',
+        consent: later.exportConsent ?? later.consent,
+      });
+      const preview = JSON.stringify(reply.value ?? reply);
+      expect(preview).toContain('page said');
+      expect(preview).not.toContain('PW-SECRET-68');
+      expect(preview).not.toContain('428913');
+    } finally {
+      clearPasswordSecrets();
+      clearOtpSecrets();
+    }
+  });
+
   it('detailed logs stay local, require separate consent and purge on recipient changes', async () => {
     const ws = await bootConnected();
     expect((await state()).detailedDiagnostics).toMatchObject({ enabled: false });

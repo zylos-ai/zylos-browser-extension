@@ -97,6 +97,7 @@ export default {
   siteCredentialOriginInvalid: 'Enter a site address such as https://example.com',
   siteCredentialOriginScheme: 'Only http:// and https:// addresses are supported',
   siteCredentialOriginUserinfo: 'Remove the user name or password from the address',
+  siteCredentialOriginWildcard: 'Wildcards are not supported; enter one exact site address',
   siteCredentialOriginPath: 'Enter only the site address, without a path, ? or #',
   siteCredentialAdd: 'Allow filling',
   siteCredentialsEmpty: 'None',

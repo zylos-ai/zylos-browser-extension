@@ -83,3 +83,14 @@ test.each([
     expect(error.frameUrl).toBe(frame.url);
   },
 );
+
+test('a focus-chain refusal (key press while a sensitive field holds focus) has no targetField', async () => {
+  const { actions } = setup(() => ({ result: {} }));
+  vi.spyOn(actions as any, 'assertFocusedInput').mockResolvedValue(undefined);
+  vi.spyOn(actions, 'safeFrames').mockResolvedValue([frame] as any);
+  vi.spyOn(actions as any, 'query').mockResolvedValue({ focused: true, sensitive: true });
+  const error = await actions.keypress({ op: 'keypress', key: 'Tab' } as any).catch((e) => e);
+  expect(error.code).toBe('SENSITIVE_INPUT');
+  expect(error.frameUrl).toBe(frame.url);
+  expect(error.targetField).toBe(false);
+});

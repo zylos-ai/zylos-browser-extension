@@ -88,6 +88,7 @@ export default {
   siteCredentialOriginInvalid: '请输入站点地址，例如 https://example.com',
   siteCredentialOriginScheme: '只支持 http:// 或 https:// 开头的地址',
   siteCredentialOriginUserinfo: '地址里不能带用户名或密码',
+  siteCredentialOriginWildcard: '不支持通配符，请填一个具体的站点地址',
   siteCredentialOriginPath: '只填站点地址，不要带路径、? 或 #',
   siteCredentialAdd: '允许填写',
   siteCredentialsEmpty: '暂无',
