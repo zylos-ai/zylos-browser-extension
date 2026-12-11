@@ -34,6 +34,16 @@ const secretKey =
 const scalarSecret =
   /(?:^|[?&#;\s])(?:access[_-]?token|refresh[_-]?token|token|api[_-]?key|signature|password|session[_-]?id|code|xsec_token|x-s|x-t)=|\bBearer\s+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./i;
 
+// Well-known credential prefixes: OpenAI/Anthropic-style keys, GitHub and
+// GitLab tokens, AWS access key IDs, Slack tokens, Google API keys, PEM blocks.
+const knownSecret =
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+/** True when text looks like a credential that must not reach the Agent. */
+export function looksLikeSecret(text: string) {
+  return scalarSecret.test(text) || knownSecret.test(text);
+}
+
 function safeKey(key: string) {
   return (
     key.length <= 100 &&
@@ -53,7 +63,7 @@ function walk(value: unknown) {
       return;
     }
     if (typeof item === 'string') {
-      if (item.length > 2048 || scalarSecret.test(item) || /^https?:\/\/[^/]+@/i.test(item)) {
+      if (item.length > 2048 || looksLikeSecret(item) || /^https?:\/\/[^/]+@/i.test(item)) {
         limited = true;
         return;
       }

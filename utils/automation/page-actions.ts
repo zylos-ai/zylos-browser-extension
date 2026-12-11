@@ -10,6 +10,7 @@ import {
 } from '../site-access';
 import { rememberOtpSecret } from '../otp-secrets';
 import { clickCopy, domAction } from './injected-functions';
+import { looksLikeSecret } from './network-observation';
 import pageQuery from './injected/page-query.js?raw';
 import pageReadiness from './injected/page-readiness.js?raw';
 import type { PageProbe } from './page-stability';
@@ -682,9 +683,14 @@ export class PageActions {
       const response = await close(true);
       await this.assertCurrentFrameAction(target.frame, 'click-and-copy');
       const text = response.result?.value;
+      // Screen again here, outside the page world: the in-page check only knows
+      // values sitting in password/OTP inputs, and the page controls that realm.
       return {
         done: true,
-        copiedText: !response.exceptionDetails && typeof text === 'string' ? text : null,
+        copiedText:
+          !response.exceptionDetails && typeof text === 'string' && !looksLikeSecret(text)
+            ? text
+            : null,
       };
     } finally {
       await close(false).catch(() => {});
