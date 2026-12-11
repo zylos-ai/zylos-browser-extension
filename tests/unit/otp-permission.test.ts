@@ -372,8 +372,8 @@ describe('OTP redaction', () => {
     expect(redactDetail('otp=7731 verification_code: 99812 passcode="5521"')).not.toMatch(
       /7731|99812|5521/,
     );
-    for (let i = 0; i < 12; i++) rememberOtpSecret(`code-${i}`);
-    expect(otpSecrets()).toHaveLength(8);
+    for (let i = 0; i < 40; i++) rememberOtpSecret(`code-${i}`);
+    expect(otpSecrets()).toHaveLength(32);
     vi.advanceTimersByTime(10 * 60_000 + 1);
     expect(otpSecrets()).toEqual([]);
     rememberOtpSecret('112233');

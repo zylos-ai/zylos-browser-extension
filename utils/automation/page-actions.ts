@@ -50,11 +50,20 @@ function fail(code: string, message = code): never {
 }
 // A refused password/key/OTP field names its own frame (#68): that exact origin is
 // what the owner would authorize. Kept non-enumerable so it stays out of payloads.
-function failSensitive(frameUrl: string | undefined, message = 'SENSITIVE_INPUT'): never {
+// `targetField` marks a refusal of the element the Agent's fill/type addressed:
+// only that refusal may suggest a credential grant to the owner. A focus-chain
+// refusal (keypress, Tab) can name any frame that grabbed focus.
+function failSensitive(
+  frameUrl: string | undefined,
+  message = 'SENSITIVE_INPUT',
+  targetField = false,
+): never {
   const error = Object.assign(new Error(message), { code: 'SENSITIVE_INPUT' });
   Object.defineProperty(error, 'frameUrl', { value: frameUrl, enumerable: false });
+  Object.defineProperty(error, 'targetField', { value: targetField, enumerable: false });
   throw error;
 }
+const targetInputActions = ['focus', 'prepare-input', 'commit-input', 'write-sensitive'];
 const mask = (values: string[] = []) =>
   values.reduce((n, v) => n | ({ Alt: 1, Control: 2, Meta: 4, Shift: 8 }[v] || 0), 0);
 export class PageActions {
@@ -154,25 +163,25 @@ export class PageActions {
     await this.assertCurrentFrameAction(element.frame, command.op);
     await this.assertFocusedInput(command.op);
     const sensitive = committed?.otp === true || committed?.password === true;
-    if (committed?.otp === true) {
-      // Owner-allowed one-time code (#54): redact it from diagnostics and keep
-      // an origin-only audit record. The value itself is never stored.
-      rememberOtpSecret(command.text);
-      if (element.frame.url)
-        void recordSiteAccess(element.frame.url, 'otp-fill', true).catch(() => {});
-    } else if (committed?.password === true) {
-      // Owner-allowed password/key entry (#68): same handling as an OTP.
-      rememberPasswordSecret(command.text);
-      if (element.frame.url)
-        void recordSiteAccess(element.frame.url, 'password-fill', true).catch(() => {});
-    }
     if (sensitive) {
+      // Owner-allowed one-time code (#54) or password/key (#68): redact it from
+      // diagnostics; the value itself is never stored.
+      if (committed?.otp === true) rememberOtpSecret(command.text);
+      else rememberPasswordSecret(command.text);
       // Page focus may sit in another (cross-site) frame by now; write the value
       // into the authorized element itself instead of the focused one.
       await this.call(element, 'write-sensitive', {
         text: command.text,
         replace: command.op === 'fill',
       });
+      // Origin-only audit record, kept only once the value was actually written
+      // (the executor's last-moment gate can still refuse the write).
+      if (element.frame.url)
+        void recordSiteAccess(
+          element.frame.url,
+          committed?.otp === true ? 'otp-fill' : 'password-fill',
+          true,
+        ).catch(() => {});
       return { done: true };
     }
     await this.io.send('Input.insertText', { text: command.text });
@@ -230,7 +239,13 @@ export class PageActions {
       const message =
         response.exceptionDetails.exception?.description?.split('\n')[0] ||
         response.exceptionDetails.text;
-      if (/Password|OTP/.test(message)) failSensitive(element.frame.url, message);
+      if (/Password|OTP/.test(message)) {
+        // Confirm from the element's own state, not only the page-world text.
+        const targetField =
+          targetInputActions.includes(action) &&
+          (await this.call(element, 'sensitive').catch(() => undefined)) === true;
+        failSensitive(element.frame.url, message, targetField);
+      }
       fail('ELEMENT_ERROR', message);
     }
     return response.result?.value;

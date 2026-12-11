@@ -21,6 +21,32 @@ const defaultLabels: Record<string, TranslationKey> = {
   'exact-finance': 'siteDefaultExactFinance',
 };
 
+// Settings credential form (#72): accept common spellings of an exact origin
+// (trailing slash, uppercase host, default port) and name what is wrong otherwise.
+export function normalizeCredentialOrigin(
+  input: string,
+): { origin: string } | { error: TranslationKey } {
+  const value = input.trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { error: 'siteCredentialOriginInvalid' };
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    return { error: 'siteCredentialOriginScheme' };
+  if (url.username || url.password) return { error: 'siteCredentialOriginUserinfo' };
+  if (
+    (url.pathname && url.pathname !== '/') ||
+    url.search ||
+    url.hash ||
+    value.endsWith('?') ||
+    value.endsWith('#')
+  )
+    return { error: 'siteCredentialOriginPath' };
+  return { origin: url.origin };
+}
+
 export function SiteAccessSettings({
   state,
   pending,
@@ -38,6 +64,7 @@ export function SiteAccessSettings({
   const [now, setNow] = useState(Date.now);
   const [credentialOrigin, setCredentialOrigin] = useState('');
   const [credentialDays, setCredentialDays] = useState('1');
+  const [credentialError, setCredentialError] = useState<TranslationKey | null>(null);
   const grants = state.siteAccess?.grants ?? [];
   // Credential entry (password/key/OTP, #68) is a separate permission, expiring or long-term.
   const credentials = state.siteAccess?.credentials ?? [];
@@ -251,9 +278,13 @@ export function SiteAccessSettings({
           onSubmit={(event) => {
             event.preventDefault();
             if (disabled || !credentialOrigin.trim()) return;
+            const normalized = normalizeCredentialOrigin(credentialOrigin);
+            // Keep what the owner typed and say what is wrong.
+            if ('error' in normalized) return setCredentialError(normalized.error);
+            setCredentialError(null);
             onChange?.({
               type: 'remote-site-credential-add',
-              origin: credentialOrigin.trim(),
+              origin: normalized.origin,
               durationMinutes:
                 credentialDays === 'permanent' ? null : Number(credentialDays) * 24 * 60,
             });
@@ -267,7 +298,12 @@ export function SiteAccessSettings({
               className="input"
               type="text"
               value={credentialOrigin}
-              onChange={(event) => setCredentialOrigin(event.target.value)}
+              onChange={(event) => {
+                setCredentialOrigin(event.target.value);
+                setCredentialError(null);
+              }}
+              aria-invalid={credentialError ? true : undefined}
+              aria-describedby={credentialError ? 'site-credential-origin-error' : undefined}
               placeholder="https://example.com"
               autoComplete="off"
               spellCheck={false}
@@ -275,6 +311,11 @@ export function SiteAccessSettings({
               disabled={disabled}
             />
           </label>
+          {credentialError && (
+            <p id="site-credential-origin-error" className="settings-hint" role="alert">
+              {t(credentialError)}
+            </p>
+          )}
           <label className="form-field" htmlFor="site-credential-duration">
             <span>{t('siteAccessDuration')}</span>
             <select

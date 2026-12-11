@@ -944,6 +944,45 @@ test('owner sends a message during input: an owner-allowed secret is not written
   }
 });
 
+test('direct path: an owner message after commit stops the secret write (#68 R3)', async () => {
+  const s = await observationSetup();
+  const ref = '@12345678-e1';
+  const { PageActions } = await import('../../utils/automation/page-actions');
+  const prepare = vi.spyOn(PageActions.prototype, 'prepareInput').mockResolvedValue(undefined);
+  let written = 0,
+    gateCalls = 0,
+    ownerUpdated = false;
+  const commit = vi
+    .spyOn(PageActions.prototype, 'commitInput')
+    .mockImplementation(async function () {
+      ownerUpdated = true;
+      await this.io.send('Runtime.callFunctionOn', {
+        objectId: 'secret-field',
+        arguments: [{ value: 'write-sensitive' }, { value: { text: 'secret', replace: true } }],
+      });
+      written++;
+      return { done: true };
+    });
+  try {
+    await assert.rejects(
+      s.executor.execute({ op: 'fill', ref, text: 'secret' }, Infinity, {
+        beforeInput: () => {
+          gateCalls++;
+          if (ownerUpdated)
+            throw Object.assign(new Error('Owner update'), { code: 'OWNER_INPUT_REQUIRED' });
+        },
+      }),
+      (error) => error.code === 'OWNER_INPUT_REQUIRED',
+    );
+    assert.equal(written, 0);
+    assert.ok(gateCalls > 0);
+  } finally {
+    prepare.mockRestore();
+    commit.mockRestore();
+    await s.executor.release(false);
+  }
+});
+
 test('a foreign-frame detach during the fill focus step recovers without typing (#30)', async () => {
   const s = await automaticRemovalSetup();
   await s.executor.recoverControl(s.executor.currentControlRecovery().recoveryId);

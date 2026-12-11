@@ -8,9 +8,11 @@
   (#68). This is a credential-entry permission for one exact origin, separate
   from site rules and with its own expiry (1 day, 7 days, 30 days or
   long-term). It takes effect only while that origin's site rule allows
-  actions; domain and pattern rules cannot grant it, and revoking the site rule
-  leaves the permission in place but inactive (the sidebar marks it "site is
-  read-only, not in effect"). Off by default and settable only from the
+  actions; domain and pattern rules cannot grant it. Revoking a custom site
+  rule falls back to the default rule, which usually allows actions, so the
+  permission keeps working; a read-only rule pauses it (the sidebar marks it
+  "site is read-only, not in effect") and a blocked rule refuses it. Revoke the
+  credential-entry permission itself to stop password filling. Off by default and settable only from the
   extension UI (sidebar request card, current-site bar, settings page). The
   separate OTP checkbox on rules is gone; earlier OTP-only rules keep working
   as saved. Secrets are written into the authorized field after the same

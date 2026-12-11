@@ -2115,7 +2115,7 @@ describe('decision transport background', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(['disconnected', 'reconnecting']).toContain((await state()).recovery);
   });
-  async function refusedField(frameUrl?: string, before?: () => Promise<void>) {
+  async function refusedField(frameUrl?: string, before?: () => Promise<void>, targetField = true) {
     const ws = await bootConnected();
     await before?.();
     const request = await selectPage(ws);
@@ -2133,6 +2133,7 @@ describe('decision transport background', () => {
         code: 'SENSITIVE_INPUT',
       });
       if (frameUrl) Object.defineProperty(error, 'frameUrl', { value: frameUrl });
+      Object.defineProperty(error, 'targetField', { value: targetField });
       throw error;
     });
     await respond(ws, request, {
@@ -2142,6 +2143,15 @@ describe('decision transport background', () => {
     await flush();
     return ws;
   }
+
+  it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {
+    // e.g. Tab while a third-party frame holds focus on its own password field.
+    const ws = await refusedField('https://third-party.example/frame', undefined, false);
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+    const refused = ws.last('agent-request')! as any;
+    expect(JSON.stringify(refused.execution.results)).toContain('SENSITIVE_INPUT');
+    expect(JSON.stringify(refused.execution.results)).not.toContain('owner-permission');
+  });
 
   it('offers a separate credential-entry grant after a refused field; granting keeps the task (#68)', async () => {
     await refusedField();

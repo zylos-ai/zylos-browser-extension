@@ -506,8 +506,8 @@ describe('password redaction', () => {
     expect(serializeDetail(['typed " pa ss word " here'], passwordSecrets()).text).not.toContain(
       'pa ss word',
     );
-    for (let i = 0; i < 12; i++) rememberPasswordSecret(`secret-${i}`);
-    expect(passwordSecrets()).toHaveLength(8);
+    for (let i = 0; i < 40; i++) rememberPasswordSecret(`secret-${i}`);
+    expect(passwordSecrets()).toHaveLength(32);
     vi.advanceTimersByTime(10 * 60_000 + 1);
     expect(passwordSecrets()).toEqual([]);
     rememberPasswordSecret('another-one');

@@ -94,6 +94,10 @@ export default {
   siteCredentials: 'Sites allowed to fill passwords, keys and codes',
   siteCredentialsHint:
     'Separate from site rules; expiring or long-term. Takes effect only where actions are allowed.',
+  siteCredentialOriginInvalid: 'Enter a site address such as https://example.com',
+  siteCredentialOriginScheme: 'Only http:// and https:// addresses are supported',
+  siteCredentialOriginUserinfo: 'Remove the user name or password from the address',
+  siteCredentialOriginPath: 'Enter only the site address, without a path, ? or #',
   siteCredentialAdd: 'Allow filling',
   siteCredentialsEmpty: 'None',
   siteCredentialRevokeOrigin: 'Revoke password filling for {origin}',

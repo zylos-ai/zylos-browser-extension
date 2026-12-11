@@ -81,12 +81,16 @@ themselves; only an exact-origin credential-entry permission can. Both switches
 are off by default and only the local extension UI can turn them on: the
 sidebar's request card, the sidebar's current-site bar, or the settings page.
 The Agent, Relay and webpages cannot. The two switches are independent.
-Revoking or narrowing the site rule does not delete the credential-entry
-permission, but it stops taking effect: while the site is read-only or blocked
-the sidebar shows it as "site is read-only, not in effect", and filling is
-refused. It takes effect again if actions are allowed again before it expires.
-Revoke the credential-entry permission itself in the sidebar or the settings
-page to remove it. Rules saved by earlier versions that allow only OTP entry
+Changing the site rule does not delete the credential-entry permission; it
+only decides whether the permission takes effect. Revoking a custom site rule
+returns the site to the default rule, and most sites allow actions by default,
+so filling usually keeps working after the custom rule is gone. Only a
+read-only or blocked rule (custom or default) stops it. While the site is
+read-only the sidebar marks the permission "site is read-only, not in effect";
+on a blocked site the sidebar does not show the credential line at all, and
+filling is refused in both cases. To stop the Agent filling passwords on a
+site, revoke the credential-entry permission itself.
+You can revoke it in the sidebar or the settings page. Rules saved by earlier versions that allow only OTP entry
 keep allowing OTP entry while they are active. The extension checks both
 switches for the field's own frame on every input step, and the value is
 written only after the same last-moment check that ordinary typing passes (task
@@ -97,10 +101,12 @@ memory for up to ten minutes so detailed diagnostics can redact it; it is never
 stored. The access history records an `otp-fill` or `password-fill` entry with
 the origin only. Password fields are `input[type=password]`; a field a page has
 switched to plain text (for example with a "show password" button) is not
-recognized as a password field. When the extension refuses such a field during
-a task, the sidebar shows a request card for the exact origin of the refused
-frame (which can be an embedded frame of another site); nothing changes until
-you click Allow there. Allowing or refusing is reported to the Agent in its
+recognized as a password field. When the Agent's fill or type on such a field
+is refused, the sidebar shows a request card for the exact origin of that
+field's frame (which can be an embedded frame of another site); nothing changes
+until you click Allow there. Refusals that only come from where keyboard focus
+happens to be (for example a key press while another frame holds focus) do not
+show a card. Allowing or refusing is reported to the Agent in its
 next result.
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character

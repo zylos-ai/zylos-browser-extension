@@ -3,7 +3,7 @@
 // detailed diagnostics can redact them like the connection Key. Never
 // persisted, exported or sent anywhere.
 const TTL_MS = 10 * 60_000;
-const MAX_VALUES = 8;
+const MAX_VALUES = 32;
 
 function secretStore(maxLength: number, trim: boolean) {
   let values: { value: string; at: number }[] = [];

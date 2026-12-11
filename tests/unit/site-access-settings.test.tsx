@@ -389,3 +389,37 @@ it('adds a long-term credential entry and lists it without an expiry time', asyn
     durationMinutes: null,
   });
 });
+
+it('normalizes common origin spellings and keeps the input with a specific error (#72)', async () => {
+  await render();
+  const submit = () =>
+    act(async () => {
+      container
+        .querySelector('.site-credential-add')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  const input = () => container.querySelector<HTMLInputElement>('#site-credential-origin')!;
+  const error = () => container.querySelector('#site-credential-origin-error')?.textContent;
+  for (const [typed, key] of [
+    ['example.com', 'siteCredentialOriginInvalid'],
+    ['ftp://example.com', 'siteCredentialOriginScheme'],
+    ['https://user:pw@example.com', 'siteCredentialOriginUserinfo'],
+    ['https://example.com/login', 'siteCredentialOriginPath'],
+    ['https://example.com/?a=1', 'siteCredentialOriginPath'],
+  ] as const) {
+    await setValue('#site-credential-origin', typed);
+    await submit();
+    expect(error()).toBe(key);
+    expect(input().value).toBe(typed);
+  }
+  expect(change).not.toHaveBeenCalled();
+  await setValue('#site-credential-origin', ' HTTPS://Accounts.Example.COM:443/ ');
+  expect(error()).toBeUndefined();
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://accounts.example.com',
+    durationMinutes: 1440,
+  });
+  expect(input().value).toBe('');
+});

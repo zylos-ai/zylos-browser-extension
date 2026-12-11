@@ -952,6 +952,9 @@ export function startRemoteBackground() {
               };
             } else if (
               (error as { code?: string })?.code === 'SENSITIVE_INPUT' &&
+              // Only a refusal of the field the Agent addressed (#68 R3 P2-C); a
+              // focus-chain refusal may name a third-party frame that took focus.
+              (error as { targetField?: unknown }).targetField === true &&
               bound &&
               taskId === loop.taskId &&
               connection === siteConnection()
