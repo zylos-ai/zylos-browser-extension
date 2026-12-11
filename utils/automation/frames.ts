@@ -1,3 +1,4 @@
+import { NETWORK_TIMING_BUFFERS } from './network-observation';
 import { isSiteUrlBlocked } from '../site-access';
 import { diagnosticSend, recordDebuggerEvent } from './cdp-diagnostics';
 
@@ -29,10 +30,7 @@ export async function enableFrames(
 ) {
   const started = revision;
   if (!valid()) return;
-  await diagnosticSend(target, 'Network.enable', {
-    maxTotalBufferSize: 0,
-    maxResourceBufferSize: 0,
-  });
+  await diagnosticSend(target, 'Network.enable', NETWORK_TIMING_BUFFERS);
   if (started !== revision || !valid()) return;
   await diagnosticSend(target, 'Target.setAutoAttach', autoAttach);
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { PageActions } from '../../utils/automation/page-actions';
-import source from '../../utils/automation/injected/dom-action.js?raw';
+import { domAction as source } from '../../utils/automation/injected-functions';
 
 const domAction = (0, eval)(`(${source})`);
 afterEach(() => {

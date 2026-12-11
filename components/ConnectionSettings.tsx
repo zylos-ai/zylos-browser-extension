@@ -16,6 +16,7 @@ export function ConnectionSettings({
   onDetailedToggle,
   onAgentStartToggle,
   onCompatibilityToggle,
+  onNetworkToggle,
   onSiteAccessChange,
   status,
   onOpenConnect,
@@ -27,6 +28,7 @@ export function ConnectionSettings({
   onDetailedToggle?: () => void;
   onAgentStartToggle?: (enabled: boolean, durationMinutes?: number | null) => void;
   onCompatibilityToggle?: () => void;
+  onNetworkToggle?: () => void;
   onSiteAccessChange?: (request: RemoteRequest) => void;
   status: string;
   onOpenConnect: () => void;
@@ -139,6 +141,23 @@ export function ConnectionSettings({
               describedBy="compatibility-hint"
               disabled={pending}
               onClick={onCompatibilityToggle}
+            />
+          }
+        />
+        <SettingsItem
+          label={t('networkObservationPermission')}
+          labelId="network-observation-label"
+          htmlFor="network-observation-enabled"
+          hint={t('networkObservationHint')}
+          hintId="network-observation-hint"
+          control={
+            <Switch
+              id="network-observation-enabled"
+              checked={!!state.networkObservationEnabled}
+              labelledBy="network-observation-label"
+              describedBy="network-observation-hint"
+              disabled={pending}
+              onClick={onNetworkToggle}
             />
           }
         />

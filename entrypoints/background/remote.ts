@@ -110,6 +110,9 @@ import {
   currentGrant,
   diagnosticNavigationRevision,
   initializeExecutor,
+  networkObservationState,
+  setNetworkObservationAllowed,
+  stopNetworkObservation,
   onState,
   release,
   revealTask,
@@ -559,6 +562,8 @@ export function startRemoteBackground() {
     state.paused = config.paused;
     state.agentStartExpiresAt = agentStartGrant ? agentStartGrant.expiresAt : undefined;
     state.compatibilityEnabled = config.compatibilityEnabled;
+    state.networkObservationEnabled = config.networkObservationEnabled;
+    state.networkObservation = networkObservationState();
     state.detailedDiagnostics = detailed.state();
     state.detailedSharing = sharing.state();
     state.diagnosticsEnabled = diagnosticsEnabled();
@@ -1251,6 +1256,7 @@ export function startRemoteBackground() {
   }
 
   function disconnect(reason: string) {
+    stopNetworkObservation();
     clearTimeout(freshnessTimer);
     expireTransport = undefined;
     sharing.revoke();
@@ -1987,6 +1993,7 @@ export function startRemoteBackground() {
       next.key !== config.key ||
       next.enabled !== config.enabled;
     config = next;
+    setNetworkObservationAllowed(config.networkObservationEnabled);
     state.keyId = config.key ? await keyIdOf(config.key) : '';
     snapshot();
     if (!changed) return;
@@ -2013,6 +2020,10 @@ export function startRemoteBackground() {
       relayUrl: relayUrl.trim(),
       key: key.trim(),
       enabled: config.enabled,
+      networkObservationEnabled:
+        config.networkObservationEnabled &&
+        relayUrl.trim() === config.relayUrl &&
+        key.trim() === config.key,
       compatibilityEnabled:
         config.compatibilityEnabled &&
         relayUrl.trim() === config.relayUrl &&
@@ -2024,6 +2035,8 @@ export function startRemoteBackground() {
     // suspension between these writes must never expose the old records.
     if (next.key !== config.key || next.relayUrl !== config.relayUrl) {
       config.compatibilityEnabled = false;
+      config.networkObservationEnabled = false;
+      setNetworkObservationAllowed(false);
       revokeAutomaticRemoval();
       const stopped = revokeAgentStarts();
       const siteAccessCleared = clearSiteAccess();
@@ -2270,6 +2283,24 @@ export function startRemoteBackground() {
           return snapshot();
         case 'remote-state':
           return snapshot();
+        case 'remote-network-stop':
+          stopNetworkObservation();
+          return snapshot();
+        case 'remote-network-set-enabled': {
+          const next = { ...config, networkObservationEnabled: m.enabled };
+          if (!m.enabled) {
+            config = next;
+            setNetworkObservationAllowed(false);
+            publish();
+          }
+          await diagnosticStorage('write', () =>
+            chrome.storage.local.set({ [REMOTE_CONFIG_KEY]: next }),
+          );
+          config = next;
+          setNetworkObservationAllowed(m.enabled);
+          publish();
+          return snapshot();
+        }
         case 'remote-compatibility-set-enabled': {
           const next = { ...config, compatibilityEnabled: m.enabled };
           // Revoke immediately even when persisting the new choice fails.
@@ -2536,6 +2567,8 @@ export function startRemoteBackground() {
       'remote-site-access-default',
       'remote-agent-start-set-enabled',
       'remote-compatibility-set-enabled',
+      'remote-network-set-enabled',
+      'remote-network-stop',
       'remote-save',
       'remote-set-enabled',
       'remote-set-paused',

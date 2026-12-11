@@ -10,6 +10,7 @@ import {
   autoRecoverControl,
   restoreRecoveredRefs,
   PAGE_STATE_NOTE,
+  networkObservationRevision,
 } from './automation/executor';
 import type { LoopAction, RoundResult } from './browser-loop';
 import { consumeRecoveredWithoutInput } from './automation/input-checkpoint';
@@ -24,6 +25,7 @@ type Call = (
   timeoutMs?: number,
 ) => Promise<unknown>;
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const networkReads = new Set(['network-requests', 'network-read']);
 const reads = new Set(['find', 'inspect', 'frames', 'observe', 'wait-for-page']);
 const navigations = new Set([
   'open',
@@ -385,7 +387,21 @@ async function executeRound(
       };
     }
   }
-  const results: unknown[] = [];
+  const results: Array<{ method?: string; status: string; [key: string]: unknown }> = [];
+  const captureRevision = actions.some(({ method }) => networkReads.has(method))
+    ? networkObservationRevision()
+    : undefined;
+  const output = (value: (typeof results)[number]) => {
+    if (value.status !== 'success' || !value.method || !networkReads.has(value.method))
+      return value;
+    if (networkObservationRevision() === captureRevision) return value;
+    failed = true;
+    return {
+      method: value.method,
+      status: 'error',
+      error: { code: 'NETWORK_SCOPE_CHANGED', message: 'Observation ended before delivery' },
+    };
+  };
   let failed = false;
   let suppliedObservation: unknown;
   for (let i = 0; i < actions.length; i++) {
@@ -420,7 +436,9 @@ async function executeRound(
       if (reads.has(action.method)) suppliedObservation = result;
       else if (
         navigations.has(action.method) ||
-        ['click', 'keypress', 'scroll', 'check', 'select', 'hover'].includes(action.method)
+        ['click', 'click-and-copy', 'keypress', 'scroll', 'check', 'select', 'hover'].includes(
+          action.method,
+        )
       ) {
         const settled = await settle(before, action.method, call, assertActive, requestId);
         results.push({ method: 'settle', ...settled });
@@ -451,7 +469,7 @@ async function executeRound(
     return {
       mode: 'reading',
       observation: { available: false, reason: 'No selected task page' },
-      results,
+      results: results.map(output),
       failed,
     };
   let observation: unknown = suppliedObservation;
@@ -507,7 +525,9 @@ async function executeRound(
       tabs,
       target: currentGrant(),
     },
-    results: results.map(bounded),
+    results: results.map((value) =>
+      value.method && networkReads.has(value.method) ? output(value) : bounded(value),
+    ),
     failed,
   };
 }
@@ -575,7 +595,9 @@ async function settleLoop(
     quietSince = started;
   // Brief grace for delayed redirects/popups; no invented URL or mandatory
   // navigation. An unchanged loaded page is a valid in-page interaction.
-  const grace = ['click', 'keypress', 'check', 'select', 'hover'].includes(method) ? 650 : 250;
+  const grace = ['click', 'click-and-copy', 'keypress', 'check', 'select', 'hover'].includes(method)
+    ? 650
+    : 250;
   const getTab = (id: number) => withDeadline(chrome.tabs.get(id), TAB_LOOKUP_LIMIT_MS, 'tabs.get');
   while (Date.now() - started < 8000) {
     assertActive();
@@ -584,7 +606,7 @@ async function settleLoop(
     const control = currentControl();
     if (!control || control.sessionId !== initial.sessionId)
       throw Object.assign(new Error('Task stopped'), { code: 'STOPPED' });
-    if (before && !selectedPopup && ['click', 'keypress'].includes(method)) {
+    if (before && !selectedPopup && ['click', 'click-and-copy', 'keypress'].includes(method)) {
       const added = control.tabIds.filter((id) => !before.tabIds.includes(id));
       const candidates = (
         await Promise.all(added.map((id) => getTab(id).catch(() => null)))

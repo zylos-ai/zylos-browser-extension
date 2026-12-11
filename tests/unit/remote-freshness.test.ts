@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../utils/automation/executor', () => ({
   initializeExecutor: vi.fn(),
+  networkObservationState: vi.fn(),
+  setNetworkObservationAllowed: vi.fn(),
+  stopNetworkObservation: vi.fn(),
   onState: vi.fn(),
   configureControlRecovery: vi.fn(),
   currentControl: () => null,

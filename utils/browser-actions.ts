@@ -28,6 +28,7 @@ const IDEMPOTENT_METHODS = new Set<BrowserMethod>([
   'switch-tab',
   'close-tab',
   'click',
+  'click-and-copy',
   'hover',
   'double-click',
   'right-click',
@@ -52,6 +53,11 @@ const GUARDED_METHODS = new Set<BrowserMethod>([
   'inspect',
   'frames',
   'click',
+  'click-and-copy',
+  'network-start',
+  'network-stop',
+  'network-requests',
+  'network-read',
   'hover',
   'double-click',
   'right-click',
@@ -324,7 +330,7 @@ async function dispatchNow(
         : await startTask(params.url as string, assertActive);
       break;
     default:
-      if (method === 'fill' || method === 'type') {
+      if (method === 'fill' || method === 'type' || method === 'click-and-copy') {
         result = await execute(
           commandSchema.parse({ op: method, ...params }) as Command,
           deadline,

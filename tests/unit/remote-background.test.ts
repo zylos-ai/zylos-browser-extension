@@ -21,6 +21,9 @@ const executor = vi.hoisted(() => ({
   execute: vi.fn(async (c: { op: string }, _deadline: number) => ({ ran: c.op })),
   onState: vi.fn(),
   initializeExecutor: vi.fn(),
+  networkObservationState: vi.fn(),
+  setNetworkObservationAllowed: vi.fn(),
+  stopNetworkObservation: vi.fn(),
   configureControlRecovery: vi.fn((_hooks: any) => {}),
   revokeAutomaticRemoval: vi.fn(),
   abortControlRecovery: vi.fn(),
@@ -256,6 +259,19 @@ describe('decision transport background', () => {
     expect(chrome.storage.local.setAccessLevel).toHaveBeenCalledWith({
       accessLevel: 'TRUSTED_CONTEXTS',
     });
+  });
+
+  it('keeps network observation off for existing configurations and resets it on recipient change', async () => {
+    await bootConnected();
+    expect((await state()).networkObservationEnabled).toBe(false);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(false);
+    expect((await ask({ type: 'remote-network-set-enabled', enabled: true })).ok).toBe(true);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(true);
+    expect(
+      (await ask({ type: 'remote-save', relayUrl: 'wss://other.example/ext', key: KEY })).ok,
+    ).toBe(true);
+    expect((await state()).networkObservationEnabled).toBe(false);
+    expect(executor.setNetworkObservationAllowed).toHaveBeenLastCalledWith(false);
   });
   it('saves only the active exact origin and reads back the effective mode', async () => {
     await bootConnected();

@@ -583,6 +583,11 @@ export default {
   on: 'On',
   off: 'Off',
   agentStartShort: 'Let the connected Agent open task tabs or use your current tab',
+  networkObservationPermission: 'Allow Agent to observe network requests',
+  networkObservationHint:
+    'Lets the Agent inspect same-origin JSON responses when you ask during a task.',
+  networkObservationActive: 'Observing network requests',
+  networkObservationStop: 'Stop observing',
   compatibilityShort: "Tasks may remove other extensions' page UI",
   diagnosticsShort: 'Event types only, no page content',
   siteAccessNeedsAttention: 'Rules need a reset',

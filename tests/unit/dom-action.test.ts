@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import source from '../../utils/automation/injected/dom-action.js?raw';
+import { domAction as source } from '../../utils/automation/injected-functions';
 
 const action = (0, eval)(`(${source})`) as (
   this: HTMLElement,

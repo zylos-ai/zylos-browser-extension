@@ -35,6 +35,7 @@ export const remoteConfigSchema = z.object({
     .default(''),
   enabled: z.boolean().default(true),
   compatibilityEnabled: z.boolean().default(false),
+  networkObservationEnabled: z.boolean().default(false),
   // Owner paused accepting Agent work; stays connected. Never auto-resumes.
   paused: z.boolean().default(false),
 });
@@ -144,6 +145,8 @@ export const remoteStateSchema = z.object({
   /** Grant expiry; null = until turned off. Absent when not granted. */
   agentStartExpiresAt: z.number().nullable().optional(),
   compatibilityEnabled: z.boolean().optional(),
+  networkObservationEnabled: z.boolean().optional(),
+  networkObservation: z.object({ origin: z.string(), expiresAt: z.number() }).optional(),
   diagnosticsConsent: z.string().optional(),
   configured: z.boolean(),
   enabled: z.boolean(),
@@ -243,6 +246,8 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       enabled: z.boolean(),
     })
     .strict(),
+  z.object({ type: z.literal('remote-network-set-enabled'), enabled: z.boolean() }).strict(),
+  z.object({ type: z.literal('remote-network-stop') }).strict(),
   z.object({ type: z.literal('remote-detailed-set-enabled'), enabled: z.boolean() }).strict(),
   z.object({ type: z.literal('remote-detailed-preview'), consent: z.string().uuid() }).strict(),
   z.object({ type: z.literal('remote-detail-share-prepare'), consent: z.string().uuid() }).strict(),
