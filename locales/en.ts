@@ -82,9 +82,9 @@ export default {
   credentialEntry: 'Fill passwords, keys and codes',
   credentialEntryOff: 'Off',
   credentialEntryOn: 'Allowed',
-  credentialEntryDays: '{count} days left',
-  credentialEntryHours: '{count} hours left',
-  credentialEntryMinutes: '{count} minutes left',
+  credentialEntryDays: '{count}d left',
+  credentialEntryHours: '{count}h left',
+  credentialEntryMinutes: '{count}m left',
   credentialEntryHint:
     'Applies only to {origin} and only while actions are allowed there. Entered values are never saved.',
   siteCredentials: 'Sites allowed to fill passwords, keys and codes',

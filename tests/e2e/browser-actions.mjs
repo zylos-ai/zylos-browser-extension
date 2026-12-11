@@ -2500,7 +2500,14 @@ try {
     const shot = async (name) => {
       if (!process.env.E2E_SCREENSHOT_DIR) return;
       await fs.mkdir(process.env.E2E_SCREENSHOT_DIR, { recursive: true });
+      // Real side panel width, not the full test window.
+      await cdp(
+        'Emulation.setDeviceMetricsOverride',
+        { width: 400, height: 760, deviceScaleFactor: 2, mobile: false },
+        sessionId,
+      );
       const image = await cdp('Page.captureScreenshot', { format: 'png' }, sessionId);
+      await cdp('Emulation.clearDeviceMetricsOverride', {}, sessionId);
       await fs.writeFile(
         path.join(process.env.E2E_SCREENSHOT_DIR, name + '.png'),
         Buffer.from(image.data, 'base64'),
