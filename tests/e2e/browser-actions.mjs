@@ -328,6 +328,8 @@ try {
   browser = spawn(
     chromePath,
     [
+      // E2E_LANG=zh-CN renders the panel in Chinese for screenshots.
+      ...(process.env.E2E_LANG ? [`--lang=${process.env.E2E_LANG}`] : []),
       '--headless=new',
       '--no-first-run',
       '--no-default-browser-check',
