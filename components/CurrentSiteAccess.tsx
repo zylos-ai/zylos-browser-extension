@@ -139,8 +139,13 @@ export function CurrentSiteAccess({
   // Credential entry applies to an exact origin: the refused frame's when it was
   // an embedded frame, otherwise this page's.
   const credentialOrigin = matchedSuggestion?.credentialOrigin ?? site.target.origin;
+  // `now` only ticks each minute; a grant made seconds ago must show as on.
+  const renderNow = Math.max(now, Date.now());
   const credential = state.siteAccess?.credentials?.findLast(
-    (entry) => entry.origin === credentialOrigin && entry.createdAt <= now && entry.expiresAt > now,
+    (entry) =>
+      entry.origin === credentialOrigin &&
+      entry.createdAt <= renderNow &&
+      entry.expiresAt > renderNow,
   );
   // A password/key/OTP field was refused during the task on this page (#68).
   const needsSensitive =
@@ -174,7 +179,7 @@ export function CurrentSiteAccess({
   }
 
   function remaining(expiresAt: number) {
-    const minutes = Math.max(1, Math.ceil((expiresAt - now) / 60_000));
+    const minutes = Math.max(1, Math.ceil((expiresAt - renderNow) / 60_000));
     if (minutes >= minutesPerDay)
       return t('credentialEntryDays', { count: Math.floor(minutes / minutesPerDay) });
     if (minutes >= 60) return t('credentialEntryHours', { count: Math.floor(minutes / 60) });

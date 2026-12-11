@@ -2543,7 +2543,20 @@ try {
     );
     console.log('E2E68 loop still active after grant:', (await panelState()).loopActive);
     assert.equal((await panelState()).loopActive, true, 'the grant must not end the task');
+    const shownOn = await eventually(
+      () =>
+        previewPanel(
+          `/Fill passwords[\\s\\S]*\\bAllowed\\b|填写密码[\\s\\S]*已允许/.test(document.body.innerText) ? 'on' : ''`,
+        ),
+      5000,
+    ).catch(() => '');
+    console.log('E2E68 sidebar shows the switch on:', shownOn === 'on');
     await shot('e2e68-after-allow');
+    assert.equal(
+      shownOn,
+      'on',
+      'sidebar must show the password switch as on right after the grant',
+    );
     const ended = await (async () => {
       try {
         await action('find', { selector: 'input[type=password]' });
