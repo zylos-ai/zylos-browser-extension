@@ -295,3 +295,7 @@
   flex: 1;
   min-width: 0;
 }
+
+.site-credential-add {
+  margin: 8px 0 12px;
+}

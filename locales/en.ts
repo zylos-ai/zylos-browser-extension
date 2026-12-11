@@ -90,6 +90,7 @@ export default {
   siteCredentials: 'Sites allowed to fill passwords, keys and codes',
   siteCredentialsHint:
     'Separate from site rules and always expiring. Takes effect only where actions are allowed.',
+  siteCredentialAdd: 'Allow filling',
   siteCredentialsEmpty: 'None',
   siteCredentialRevokeOrigin: 'Revoke password filling for {origin}',
   siteAccessGrant: 'Add rule',

@@ -36,6 +36,8 @@ export function SiteAccessSettings({
   const [mode, setMode] = useState<'denied' | 'read-only' | 'interactive'>('read-only');
   const [duration, setDuration] = useState('1');
   const [now, setNow] = useState(Date.now);
+  const [credentialOrigin, setCredentialOrigin] = useState('');
+  const [credentialDays, setCredentialDays] = useState('1');
   const grants = state.siteAccess?.grants ?? [];
   // Credential entry (password/key/OTP, #68) is a separate, expiring permission.
   const credentials = state.siteAccess?.credentials ?? [];
@@ -244,6 +246,56 @@ export function SiteAccessSettings({
           {t('siteCredentials')} <span className="site-access-count">({credentials.length})</span>
         </summary>
         <p className="settings-hint">{t('siteCredentialsHint')}</p>
+        <form
+          className="settings-form site-credential-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (disabled || !credentialOrigin.trim()) return;
+            onChange?.({
+              type: 'remote-site-credential-add',
+              origin: credentialOrigin.trim(),
+              durationMinutes: Number(credentialDays) * 24 * 60,
+            });
+            setCredentialOrigin('');
+          }}
+        >
+          <label className="form-field" htmlFor="site-credential-origin">
+            <span>{t('siteAccessOrigin')}</span>
+            <input
+              id="site-credential-origin"
+              className="input"
+              type="text"
+              value={credentialOrigin}
+              onChange={(event) => setCredentialOrigin(event.target.value)}
+              placeholder="https://example.com"
+              autoComplete="off"
+              spellCheck={false}
+              required
+              disabled={disabled}
+            />
+          </label>
+          <label className="form-field" htmlFor="site-credential-duration">
+            <span>{t('siteAccessDuration')}</span>
+            <select
+              id="site-credential-duration"
+              className="select"
+              value={credentialDays}
+              disabled={disabled}
+              onChange={(event) => setCredentialDays(event.target.value)}
+            >
+              <option value="1">{t('siteAccess1Day')}</option>
+              <option value="7">{t('siteAccess7Days')}</option>
+              <option value="30">{t('siteAccess30Days')}</option>
+            </select>
+          </label>
+          <button
+            className="btn btn-primary save-button"
+            type="submit"
+            disabled={disabled || !credentialOrigin.trim()}
+          >
+            {t('siteCredentialAdd')}
+          </button>
+        </form>
         <div className="site-access-grants-body">
           {!credentials.length && <p className="settings-hint">{t('siteCredentialsEmpty')}</p>}
           {credentials.map((entry) => (

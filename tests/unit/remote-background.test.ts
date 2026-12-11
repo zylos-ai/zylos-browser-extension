@@ -609,6 +609,7 @@ describe('decision transport background', () => {
     for (const [id, method, params] of [
       [971, 'remote-site-credential-grant', { origin: 'https://example.com', durationMinutes: 60 }],
       [972, 'remote-site-credential-revoke', { id: crypto.randomUUID() }],
+      [973, 'remote-site-credential-add', { origin: 'https://example.com', durationMinutes: 60 }],
     ] as const) {
       ws.receive({ type: 'req', id, method, params });
       await flush();
@@ -2164,6 +2165,37 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).audit.map((event: any) => event.action)).toEqual(
       expect.arrayContaining(['grant-credential', 'revoke-credential']),
     );
+  });
+
+  it('settings page adds a 30-day credential entry for an exact origin only (#68)', async () => {
+    await bootConnected();
+    executor.release.mockClear();
+    // Invalid requests are rejected by the panel schema before reaching the handler.
+    for (const [origin, durationMinutes] of [
+      ['https://example.com/login', 43200],
+      ['*.example.com', 43200],
+      ['example.com', 43200],
+      ['https://example.com', 43201],
+    ] as const)
+      expect(
+        remoteRequestSchema.safeParse({
+          type: 'remote-site-credential-add',
+          origin,
+          durationMinutes,
+        }).success,
+      ).toBe(false);
+    const added = await ask({
+      type: 'remote-site-credential-add',
+      origin: 'https://example.com',
+      durationMinutes: 43200,
+    });
+    expect(added.ok).toBe(true);
+    expect(executor.release).not.toHaveBeenCalled();
+    const access = (await state()).siteAccess as any;
+    expect(access.grants).toHaveLength(0);
+    expect(access.credentials).toHaveLength(1);
+    expect(access.credentials[0]).toMatchObject({ origin: 'https://example.com' });
+    expect(access.credentials[0].expiresAt - access.credentials[0].createdAt).toBe(43200 * 60_000);
   });
 
   it('targets the refusing frame origin when an embedded frame refused the field (#68)', async () => {

@@ -345,7 +345,13 @@ try {
       ...(process.env.E2E_NO_SANDBOX ? ['--no-sandbox'] : []),
       'about:blank',
     ],
-    { stdio: ['ignore', 'ignore', 'pipe'] },
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      // Chrome on Linux takes its UI language from LANGUAGE; --lang alone is not enough.
+      env: process.env.E2E_LANG
+        ? { ...process.env, LANGUAGE: process.env.E2E_LANG.replace('-', '_') }
+        : process.env,
+    },
   );
   let stderr = '';
   browser.stderr.on('data', (d) => {
@@ -2600,6 +2606,46 @@ try {
     const inspected = await action('inspect', { ref: await ref() });
     assert.ok(!JSON.stringify(inspected).includes('e2e-secret-68'), 'value must stay masked');
     console.log('E2E68 page value set, Agent read-back masked');
+    // Settings page: add a 30-day credential entry for another exact origin.
+    await previewPanel("document.querySelector('.settings-button').click()");
+    await eventually(() => previewPanel("!!document.querySelector('.site-access-link')"));
+    await previewPanel("document.querySelector('.site-access-link').click()");
+    await eventually(() => previewPanel("!!document.querySelector('.site-access-credentials')"));
+    await previewPanel("document.querySelector('.site-access-credentials summary').click()");
+    assert.deepEqual(
+      await previewPanel(
+        "[...document.querySelector('#site-credential-duration').options].map(o=>o.value)",
+      ),
+      ['1', '7', '30'],
+    );
+    await cdp(
+      'Runtime.evaluate',
+      { expression: "document.querySelector('#site-credential-origin').focus()" },
+      sessionId,
+    );
+    await cdp('Input.insertText', { text: 'https://accounts.example.com' }, sessionId);
+    await previewPanel(`(() => {
+      const select = document.querySelector('#site-credential-duration');
+      const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      set.call(select, '30');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await previewPanel("document.querySelector('.site-credential-add').requestSubmit()");
+    await eventually(async () =>
+      ((await panelState()).siteAccess?.credentials ?? []).some(
+        (entry) => entry.origin === 'https://accounts.example.com',
+      ),
+    );
+    const added = (await panelState()).siteAccess.credentials.find(
+      (entry) => entry.origin === 'https://accounts.example.com',
+    );
+    assert.equal(added.expiresAt - added.createdAt, 30 * 86400_000);
+    console.log('E2E68 settings page added a 30-day entry:', added.origin);
+    await previewPanel(
+      "document.querySelector('.site-access-credentials').scrollIntoView({block:'start'})",
+    );
+    await shot('e2e68-settings');
+    await previewPanel("document.querySelector('.settings-button').click()");
     await finishLoop(request, 'Password filled after owner allowed it');
   });
   await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {

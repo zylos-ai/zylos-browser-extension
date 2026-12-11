@@ -241,6 +241,14 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       durationMinutes: siteCredentialDurationSchema,
     })
     .strict(),
+  // Settings page: grant credential entry for a typed exact origin (no open page needed).
+  z
+    .object({
+      type: z.literal('remote-site-credential-add'),
+      origin: originSchema,
+      durationMinutes: siteCredentialDurationSchema,
+    })
+    .strict(),
   z.object({ type: z.literal('remote-site-credential-revoke'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('remote-site-access-reset') }).strict(),
   z

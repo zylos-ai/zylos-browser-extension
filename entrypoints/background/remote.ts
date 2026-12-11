@@ -2313,6 +2313,12 @@ export function startRemoteBackground() {
           publish();
           return snapshot();
         }
+        case 'remote-site-credential-add':
+          // Widening only: the running task continues.
+          await grantSiteCredential(m.origin, m.durationMinutes);
+          clearPageContexts();
+          publish();
+          return snapshot();
         case 'remote-site-credential-revoke': {
           const revoked = revokeSiteCredential(m.id);
           void revoked.catch(() => {});
@@ -2659,6 +2665,7 @@ export function startRemoteBackground() {
       'remote-site-access-grant',
       'remote-site-access-revoke',
       'remote-site-credential-grant',
+      'remote-site-credential-add',
       'remote-site-credential-revoke',
       'remote-site-access-reset',
       'remote-site-access-default',

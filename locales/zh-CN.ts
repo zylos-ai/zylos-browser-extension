@@ -80,6 +80,7 @@ export default {
   credentialEntryHint: '仅对 {origin} 生效，且此站点需允许操作。填写的值不会保存。',
   siteCredentials: '可填写密码/密钥/验证码的站点',
   siteCredentialsHint: '与站点规则相互独立，到期自动失效；仅当站点允许操作时生效。',
+  siteCredentialAdd: '允许填写',
   siteCredentialsEmpty: '暂无',
   siteCredentialRevokeOrigin: '撤回 {origin} 的填写权限',
   siteAccessGrant: '添加规则',
