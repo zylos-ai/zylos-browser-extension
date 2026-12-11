@@ -1288,8 +1288,7 @@ try {
       }
       if (mode === 'read-only') {
         // Text and keys go to the focus chain only (#35, OPENM-1471): an unfocused
-        // read-only child does not block typing into the allowed parent, and the
-        // child receives nothing.
+        // read-only child does not block typing into the allowed parent.
         const found = await action('find', { selector: '#parent-input' });
         const fill = await action('fill', {
           ref: found.observation.page.matches[0].ref,
@@ -1302,10 +1301,21 @@ try {
           `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'document.querySelector("#parent-input").value',returnByValue:true})`,
         );
         assert.equal(proof.result.value, 'parent onlya');
-        const child = await workerEval(
-          `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'window.childClicks',returnByValue:true})`,
+        // Reverse direction: once the read-only child holds focus, key input
+        // would go to it and is refused, naming the child origin.
+        await workerEval(
+          `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'document.querySelector("iframe").focus()',returnByValue:true})`,
         );
-        assert.equal(child.result.value, 0);
+        const focusedKey = await action('keypress', { key: 'b' });
+        const refused = focusedKey.results.find(
+          (result) => result.error?.code === 'SITE_READ_ONLY',
+        );
+        assert.ok(refused, JSON.stringify(focusedKey));
+        assert.ok(refused.error.message.includes(childOrigin));
+        const after = await workerEval(
+          `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'document.querySelector("#parent-input").value',returnByValue:true})`,
+        );
+        assert.equal(after.result.value, 'parent onlya');
       }
       assert.ok(
         (await cdp('Target.getTargets')).targetInfos.some(

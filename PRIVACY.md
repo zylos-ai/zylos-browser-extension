@@ -65,7 +65,7 @@ document. A restricted frame that holds focus blocks typing; an unfocused one
 (for example a hidden payment iframe) does not. When focus cannot be resolved,
 every known frame is checked. Default rules screen both raw and
 parsed canonical URLs before navigation. These browser checks and native events
-are not atomic: a malicious page can still insert or navigate a frame after the
+are not atomic: a malicious page can still insert or navigate a frame, or move focus into a frame, after the
 last check, particularly during coordinate pointer input. This residual timing
 window cannot be ruled out by the permission checks.
 Read-only access permits page reads, screenshots and scrolling but denies clicks,
