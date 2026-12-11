@@ -6,6 +6,13 @@
 
 ### Added
 
+- Click and copy (#67): when a task clicks a page's copy button, the Agent
+  receives the copied text. Values that look like passwords, keys or codes are
+  withheld from the result.
+- Network observation (#67): an opt-in setting, "Allow Agent to observe
+  network requests", lets a task read the page's network responses, for
+  example to find links in paginated JSON. Off by default.
+- Protected values are filtered out of browser task results (#67).
 - Let the owner allow the Agent to fill passwords, keys and one-time codes
   (#68). This is a credential-entry permission for one exact origin, separate
   from site rules and with its own expiry (1 day, 7 days, 30 days or
@@ -36,6 +43,10 @@
 
 ### Changed
 
+- The sidebar no longer shows the current-site bar when the site simply uses
+  the default rule that allows actions (#67).
+- Allowing a refused password fill from the sidebar keeps the running task so
+  the Agent can retry; narrowing access still stops it first (#68).
 - The "Allow actions" hint no longer claims password and verification-code
   protections always apply.
 
