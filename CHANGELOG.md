@@ -4,14 +4,26 @@
 
 ### Added
 
-- Let the owner allow the Agent to fill password and key fields per site
-  (#68). A new "Allow the Agent to fill password and key fields" option on
-  expiring "Allow actions" rules for an exact site address, separate from the
-  OTP option. Off by default and settable only from the extension panel; it
-  ends with the rule. Read-back values stay masked, key presses into password
-  fields stay refused, and entered values are kept only in worker memory for
-  ten minutes to redact detailed diagnostics. The Agent instructions name the
-  allowed sites; elsewhere password fields still return `SENSITIVE_INPUT`.
+- Let the owner allow the Agent to fill passwords, keys and one-time codes per
+  site (#68). One "Allow the Agent to fill passwords, keys and one-time codes"
+  checkbox, shown for expiring "Allow actions" rules of any match type in the
+  Add-rule form and in the sidebar's current-site settings, replaces the
+  separate OTP checkbox. Off by default and settable only from the extension
+  UI; it ends with the rule. Earlier OTP-only rules keep working as saved.
+  Read-back values stay masked, key presses into these fields stay refused,
+  and entered values are kept only in worker memory for ten minutes to redact
+  detailed diagnostics. The Agent instructions name the allowed sites;
+  elsewhere these fields still return `SENSITIVE_INPUT`.
+- When a task's fill/type is refused on a password, key or one-time-code field
+  of the task page, the sidebar's current-site bar offers "Allow the Agent to
+  fill passwords, keys and one-time codes on <origin>" for 1, 7 or 30 days
+  (#68). Nothing is granted until the owner clicks it. Blocked and read-only
+  refusals keep the existing quick Allow-actions grant.
+
+### Changed
+
+- The "Allow actions" hint now says password and one-time-code fields stay
+  with you unless you allow them.
 
 ## [0.20.2] - 2026-12-09
 

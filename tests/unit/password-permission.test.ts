@@ -53,7 +53,7 @@ const grant = (p: any, origin: string, extra: Partial<{ otp: boolean; password: 
   );
 
 describe('owner password site gate', () => {
-  it('is off by default and only an expiring interactive exact-origin grant enables it', async () => {
+  it('is off by default and only an expiring interactive grant enables it', async () => {
     const p = await policy();
     const url = 'https://accounts.example/login';
     expect(p.sitePasswordAllowed(url)).toBe(false);
@@ -66,12 +66,11 @@ describe('owner password site gate', () => {
       ['https://accounts.example', 'interactive', null, 'origin'],
       ['https://accounts.example', 'read-only', 60, 'origin'],
       ['https://accounts.example', 'denied', 60, 'origin'],
-      ['*.example.com', 'interactive', 60, 'domain'],
-      ['^.*\\.example\\.com$', 'interactive', 60, 'domain-regex'],
+      ['*.example.com', 'interactive', null, 'domain'],
     ] as const)
       await expect(
         p.grantSiteAccess(args[0], args[1], args[2], args[3], false, undefined, true),
-      ).rejects.toThrow('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE_ORIGIN');
+      ).rejects.toThrow('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE');
     await grant(p, 'https://accounts.example');
     expect(p.sitePasswordAllowed(url)).toBe(true);
     expect(p.siteOtpAllowed(url)).toBe(false);
@@ -112,6 +111,24 @@ describe('owner password site gate', () => {
     expect(p.sitePasswordAllowed(url)).toBe(false);
   });
 
+  it('honors domain and pattern rules', async () => {
+    const p = await policy();
+    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', false, undefined, true);
+    expect(p.sitePasswordAllowed('https://login.example.com/')).toBe(true);
+    expect(p.sitePasswordAllowed('https://example.org/')).toBe(false);
+    await p.grantSiteAccess(
+      '^.*\\.example\\.net$',
+      'interactive',
+      60,
+      'domain-regex',
+      false,
+      undefined,
+      true,
+    );
+    expect(p.sitePasswordAllowed('https://login.example.net/')).toBe(true);
+    expect(p.passwordEntrySites()).toEqual(['*.example.com', '^.*\\.example\\.net$']);
+  });
+
   it('read-only or denied rules and default rules never allow password entry', async () => {
     const p = await policy();
     await grant(p, 'https://accounts.example');
@@ -123,11 +140,11 @@ describe('owner password site gate', () => {
     expect(p.sitePasswordAllowed('https://shop.test/billing')).toBe(false);
   });
 
-  it('rejects tampered stored password flags on permanent, read-only or domain rules', async () => {
+  it('rejects tampered stored password flags on permanent or read-only rules', async () => {
     for (const tampered of [
       { origin: 'https://forever.example', mode: 'interactive', expiresAt: null },
       { origin: 'https://forever.example', mode: 'read-only', expiresAt: 'soon' },
-      { origin: '*.forever.example', matchType: 'domain', mode: 'interactive', expiresAt: 'soon' },
+      { origin: '*.forever.example', matchType: 'domain', mode: 'read-only', expiresAt: 'soon' },
     ]) {
       vi.resetModules();
       const p = await import('../../utils/site-access');
@@ -274,12 +291,12 @@ describe('Agent instruction switch for passwords', () => {
     const allowed = withSensitiveInputRule(guide, [], ['https://accounts.example']);
     expect(allowed).not.toContain(DEFAULT_SENSITIVE_INPUT_RULE);
     expect(allowed).toContain('owner allowed Agent password entry');
-    expect(allowed).toContain('exact sites: https://accounts.example');
+    expect(allowed).toContain('site rules: https://accounts.example');
     expect(allowed).toContain('One-time codes (OTP) also require user input.');
     expect(allowed).toContain('On SENSITIVE_INPUT or anywhere else, return blocked.');
     const both = withSensitiveInputRule(guide, ['*.example.com'], ['https://accounts.example']);
     expect(both).toContain('site rules: *.example.com');
-    expect(both).toContain('exact sites: https://accounts.example');
+    expect(both).toContain('site rules: https://accounts.example');
   });
 });
 

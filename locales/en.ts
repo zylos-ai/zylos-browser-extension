@@ -13,6 +13,10 @@ export default {
   currentSiteTaskBlocked: 'This task is blocked by the current site settings.',
   currentSiteNeedsRead: 'This task needs at least read-only access.',
   currentSiteNeedsActions: 'This task needs permission to interact with this site.',
+  currentSiteNeedsSensitive:
+    'This task needs to fill a password, key or one-time code on this site. Only allow it if you gave the Agent that value for this task.',
+  currentSiteAllowSensitive:
+    'Allow the Agent to fill passwords, keys and one-time codes on {origin}',
   currentSiteDefaultRule:
     'The default site rules currently apply. Saving creates a rule for this site.',
   currentSiteExpiresAt: 'Current access expires at {time}.',
@@ -73,14 +77,12 @@ export default {
   siteAccessReadOnlyHint:
     'Allows opening, reading, screenshots and scrolling. Clicks, typing and submissions are blocked throughout this site.',
   siteAccessInteractiveHint:
-    'Allows reading and actions on this site, including sensitive pages. Password and verification-code protections still apply.',
-  siteAccessAllowOtp: 'Let the Agent enter one-time codes (OTP) on this site',
-  siteAccessAllowOtpHint:
-    'Off by default. The Agent may fill one-time-code fields only with a code you made available to it, such as in a mailbox you authorized. Password fields have their own option. OTP rules always expire.',
+    'Allows reading and actions on this site, including sensitive pages. Password and one-time-code fields stay with you unless you allow them below.',
   siteAccessOtpAllowed: 'Agent may enter one-time codes',
-  siteAccessAllowPassword: 'Allow the Agent to fill password and key fields',
-  siteAccessAllowPasswordHint:
-    'Off by default. Only for exact site addresses. The Agent may fill password fields only with a password or key you gave it for the task; entered values stay hidden and are never saved. These rules always expire and end when the rule is revoked.',
+  siteAccessAllowSensitive: 'Allow the Agent to fill passwords, keys and one-time codes',
+  siteAccessAllowSensitiveHint:
+    'Off by default. The Agent may use only passwords, keys or codes you made available for the task; values stay hidden and are never saved. Ends when the rule expires or is revoked.',
+  siteAccessSensitiveAllowed: 'Agent may fill passwords and codes',
   siteAccessPasswordAllowed: 'Agent may fill passwords',
   siteAccessGrant: 'Add rule',
   siteAccessGrants: 'Custom rules',

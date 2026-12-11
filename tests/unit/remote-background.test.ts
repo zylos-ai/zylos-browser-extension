@@ -317,6 +317,40 @@ describe('decision transport background', () => {
     expect(storage.siteAccess).toMatchObject({
       grants: [{ origin: 'https://example.com:8443', mode: 'denied' }],
     });
+    // Sidebar password/key/OTP delegation: only on expiring interactive grants.
+    for (const invalid of [
+      { mode: 'interactive', durationMinutes: null },
+      { mode: 'read-only', durationMinutes: 1440 },
+    ])
+      expect(
+        (await ask({ type: 'remote-current-site-grant', target, allowSensitive: true, ...invalid }))
+          .ok,
+      ).toBe(false);
+    expect(
+      (
+        await ask({
+          type: 'remote-current-site-grant',
+          target,
+          mode: 'interactive',
+          durationMinutes: 1440,
+          allowSensitive: true,
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value).toMatchObject({
+      mode: 'interactive',
+      allowSensitive: true,
+    });
+    expect(storage.siteAccess).toMatchObject({
+      grants: [
+        {
+          origin: 'https://example.com:8443',
+          mode: 'interactive',
+          allowOtp: true,
+          allowPassword: true,
+        },
+      ],
+    });
     expect(executor.execute).not.toHaveBeenCalled();
   });
 
@@ -509,7 +543,7 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).grants).toHaveLength(1);
   });
 
-  it('accepts owner password delegation only from the panel and only on expiring interactive exact origins', async () => {
+  it('accepts owner password delegation only from the panel and only on expiring interactive rules', async () => {
     const ws = await bootConnected();
     const grant = await ask({
       type: 'remote-site-access-grant',
@@ -529,7 +563,7 @@ describe('decision transport background', () => {
       { mode: 'denied', durationMinutes: 1440 },
       {
         mode: 'interactive',
-        durationMinutes: 1440,
+        durationMinutes: null,
         origin: '*.other.example',
         matchType: 'domain',
       },
@@ -2041,6 +2075,49 @@ describe('decision transport background', () => {
     next.serverClose(1006);
     await vi.advanceTimersByTimeAsync(3000);
     expect(['disconnected', 'reconnecting']).toContain((await state()).recovery);
+  });
+  it('offers the owner a quick password/key/OTP grant after a refused sensitive field (#68)', async () => {
+    const ws = await bootConnected();
+    const request = await selectPage(ws);
+    const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
+    executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+      documentId: 'doc-1',
+      url: tab.url,
+    } as any);
+    executor.execute.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('Password fields are handled by the user'), {
+        code: 'SENSITIVE_INPUT',
+      });
+    });
+    await respond(ws, request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: 'e1', text: 'secret' } }],
+    });
+    await flush();
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    expect(suggestion).toMatchObject({
+      target: { origin: 'https://example.com', documentId: 'doc-1' },
+      mode: 'interactive',
+      sensitive: true,
+    });
+    // Only the owner's click in the extension UI grants it.
+    expect(((await state()).siteAccess as any).grants).toHaveLength(0);
+    const granted = await ask({
+      type: 'remote-current-site-grant',
+      target: suggestion.target,
+      mode: 'interactive',
+      durationMinutes: 1440,
+      allowSensitive: true,
+    });
+    expect(granted.ok).toBe(true);
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+    expect(((await state()).siteAccess as any).grants).toMatchObject([
+      { origin: 'https://example.com', allowOtp: true, allowPassword: true },
+    ]);
   });
   it('retains a started operation result, queues its next request and never repeats a decision', async () => {
     const ws = await bootConnected(false, false, true, true);

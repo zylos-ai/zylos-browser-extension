@@ -10,6 +10,9 @@ export default {
   currentSiteTaskBlocked: '当前任务遇到了站点权限限制。',
   currentSiteNeedsRead: '当前任务至少需要只读权限。',
   currentSiteNeedsActions: '当前任务需要此站点的操作权限。',
+  currentSiteNeedsSensitive:
+    '当前任务需要在此站点填写密码、密钥或验证码。仅当你已为本次任务把该值提供给 Agent 时才允许。',
+  currentSiteAllowSensitive: '允许 Agent 在 {origin} 填写密码、密钥和验证码',
   currentSiteDefaultRule: '当前按默认规则生效。保存会为此站点创建自定义规则。',
   currentSiteExpiresAt: '当前权限到期时间：{time}',
   currentSiteLongTerm: '长期',
@@ -64,14 +67,13 @@ export default {
   siteAccess30Days: '30 天',
   siteAccessPermanent: '永久',
   siteAccessReadOnlyHint: '允许打开、阅读、截图和滚动。该站点的点击、输入和提交操作均被拦截。',
-  siteAccessInteractiveHint: '允许读取和操作该站点，包括敏感页面。密码和验证码保护仍然生效。',
-  siteAccessAllowOtp: '允许 Agent 在该站点填写一次性验证码（OTP）',
-  siteAccessAllowOtpHint:
-    '默认关闭。Agent 只能使用你提供给它的验证码（例如你授权它读取的邮箱中的验证码）填写验证码输入框。密码输入框由单独的选项控制。允许验证码的规则必须设置有效期。',
+  siteAccessInteractiveHint:
+    '允许读取和操作该站点，包括敏感页面。密码和验证码字段默认仍由你填写，除非在下方单独允许。',
   siteAccessOtpAllowed: 'Agent 可填写验证码',
-  siteAccessAllowPassword: '允许 Agent 填写密码和密钥字段',
-  siteAccessAllowPasswordHint:
-    '默认关闭，仅适用于精确站点地址。Agent 只能使用你为本次任务提供的密码或密钥填写密码输入框；填写的值始终隐藏且不会被保存。此类规则必须设置有效期，规则撤销后立即失效。',
+  siteAccessAllowSensitive: '允许 Agent 填写密码、密钥和验证码',
+  siteAccessAllowSensitiveHint:
+    '默认关闭。Agent 只能使用你为本次任务提供的密码、密钥或验证码；填写的值始终隐藏且不会被保存。规则到期或撤销后立即失效。',
+  siteAccessSensitiveAllowed: 'Agent 可填写密码和验证码',
   siteAccessPasswordAllowed: 'Agent 可填写密码',
   siteAccessGrant: '添加规则',
   siteAccessGrants: '自定义规则',

@@ -71,33 +71,30 @@ typing and submissions; interactive access permits actions, while password/OTP
 field protections remain. Authorized page content can reach your Relay and Agent
 through the usual task observations. Only the local panel can change permissions.
 
-An expiring interactive rule can optionally let the Agent fill one-time-code
-(OTP) fields on that site. It is off by default and only the local panel can turn
-it on; the Agent, Relay and webpages cannot. The extension checks it for the
-field's own frame on every input step. Password fields are not affected by this
-option, and the Agent still cannot use key presses in OTP fields. Field values stay
-redacted in page observations. A code the Agent enters is kept only in worker
+An expiring interactive rule (exact site, domain or pattern) can optionally let
+the Agent fill password, key and one-time-code (OTP) fields on the matching
+sites, using the single "Allow the Agent to fill passwords, keys and one-time
+codes" option in the panel's Add-rule form or the sidebar's current-site
+settings (#54, #68). It is off by default and only the local extension UI can
+turn it on; the Agent, Relay and webpages cannot. It ends when the rule expires,
+is replaced or is revoked; read-only and blocked rules and default rules never
+allow it. Rules saved by earlier versions that allow only OTP entry, or only
+password entry, keep exactly that scope. The extension checks the rule for the
+field's own frame on every input step, and the Agent still cannot use key
+presses in password or OTP fields. Field values stay redacted in page
+observations. A password, key or code the Agent enters is kept only in worker
 memory for up to ten minutes so detailed diagnostics can redact it; it is never
-stored. The access history records an `otp-fill` entry with the origin only.
+stored. The access history records an `otp-fill` or `password-fill` entry with
+the origin only. Password fields are `input[type=password]`; a field a page has
+switched to plain text (for example with a "show password" button) is not
+recognized as a password field. When the extension refuses such a field on the
+task page, the sidebar offers this option for that exact origin; nothing changes
+until you click it there.
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and
 similar words only exclude the generic "code" rule; image captcha fields are
 not OTP fields, but SMS/phone captcha fields are. This detection is heuristic.
-
-A separate option on an expiring interactive rule for an exact site address
-(not a domain or pattern rule) can let the Agent fill password and key fields
-(`input[type=password]`) on that site (#68). It is independent of the OTP
-option, off by default, and only the local panel can turn it on; the Agent,
-Relay and webpages cannot. It ends when the rule expires, is replaced or is
-revoked; read-only and blocked rules never allow it. The extension checks it for
-the field's own frame on every input step, and the Agent still cannot use key
-presses in password fields. Field values stay redacted in page observations. A
-password the Agent enters is kept only in worker memory for up to ten minutes so
-detailed diagnostics can redact it; it is never stored. The access history
-records a `password-fill` entry with the origin only. A field a page has switched
-from `type=password` to plain text (for example with a "show password" button)
-is not recognized as a password field.
 
 The extension keeps at most 200 permission/access records for seven days in
 local extension storage. They contain the exact origin (scheme, host and port),

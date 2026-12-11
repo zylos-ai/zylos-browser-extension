@@ -130,6 +130,8 @@ export const remoteStateSchema = z.object({
     .object({
       target: currentSiteTargetSchema,
       mode: z.enum(['read-only', 'interactive']).optional(),
+      // A password/key/OTP field was refused on this page (#68).
+      sensitive: z.literal(true).optional(),
     })
     .optional(),
   detailedSharing: z
@@ -209,6 +211,8 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       target: currentSiteTargetSchema,
       mode: z.enum(['denied', 'read-only', 'interactive']),
       durationMinutes: siteDurationSchema,
+      // Owner-only: let the Agent fill passwords, keys and OTPs here (#54, #68).
+      allowSensitive: z.boolean().optional(),
     })
     .strict(),
   z

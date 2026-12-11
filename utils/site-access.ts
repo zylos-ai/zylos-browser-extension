@@ -53,7 +53,7 @@ export const siteGrantSchema = z
     expiresAt: timestamp.nullable(),
     // Owner-only delegation of one-time-code entry (#54). Never set by default rules.
     allowOtp: z.literal(true).optional(),
-    // Owner-only delegation of password/key field entry (#68). Exact origins only.
+    // Owner-only delegation of password/key field entry (#68). Never set by default rules.
     allowPassword: z.literal(true).optional(),
   })
   .strict()
@@ -69,12 +69,8 @@ export const siteGrantSchema = z
     'One-time code entry requires an expiring interactive rule',
   )
   .refine(
-    (grant) =>
-      !grant.allowPassword ||
-      (grant.mode === 'interactive' &&
-        grant.expiresAt !== null &&
-        (grant.matchType || 'origin') === 'origin'),
-    'Password entry requires an expiring interactive exact-origin rule',
+    (grant) => !grant.allowPassword || (grant.mode === 'interactive' && grant.expiresAt !== null),
+    'Password entry requires an expiring interactive rule',
   );
 export const siteAccessEventSchema = z
   .object({
@@ -287,11 +283,8 @@ export function grantSiteAccess(
     if (allowOtp && (mode !== 'interactive' || durationMinutes === null))
       fail('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
     z.boolean().parse(allowPassword);
-    if (
-      allowPassword &&
-      (mode !== 'interactive' || durationMinutes === null || matchType !== 'origin')
-    )
-      fail('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE_ORIGIN');
+    if (allowPassword && (mode !== 'interactive' || durationMinutes === null))
+      fail('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE');
     const now = Date.now();
     const grant = siteGrantSchema.parse({
       id: crypto.randomUUID(),
@@ -395,17 +388,12 @@ export function siteOtpAllowed(url: unknown): boolean {
 
 /**
  * Whether the owner allowed Agent password/key field entry for this exact frame
- * URL (#68). Same rules as siteOtpAllowed, plus the grant must be exact-origin.
+ * URL (#68). Same rules as siteOtpAllowed, independent of the OTP flag.
  */
 export function sitePasswordAllowed(url: unknown): boolean {
   if (recoveryRequired) return false;
   const result = decision(url);
-  return (
-    result.mode === 'interactive' &&
-    'grant' in result &&
-    result.grant?.allowPassword === true &&
-    (result.grant.matchType || 'origin') === 'origin'
-  );
+  return result.mode === 'interactive' && 'grant' in result && result.grant?.allowPassword === true;
 }
 
 /** Live site rules that currently allow Agent OTP entry, for the Agent instructions. */
@@ -444,6 +432,7 @@ export function siteAccessSetting(url: unknown) {
     mode,
     expiresAt: grant.expiresAt,
     ...(parsedDuration.success ? { durationMinutes: parsedDuration.data } : {}),
+    ...(grant.allowOtp && grant.allowPassword ? { allowSensitive: true as const } : {}),
   };
 }
 

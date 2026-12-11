@@ -80,6 +80,8 @@ import {
   siteAccessMode,
   siteAccessSetting,
   siteAccessRevision,
+  siteOtpAllowed,
+  sitePasswordAllowed,
   SiteAccessDenied,
   grantSiteAccess,
   revokeSiteAccess,
@@ -943,6 +945,32 @@ export function startRemoteBackground() {
                 target: { ...target, connection },
                 mode: denial.requiredMode,
               };
+            } else if (
+              (error as { code?: string })?.code === 'SENSITIVE_INPUT' &&
+              bound &&
+              taskId === loop.taskId &&
+              connection === siteConnection()
+            ) {
+              // A refused password/key/OTP field on the task page (#68): offer the
+              // owner a quick grant in the sidebar. Only the owner's click grants it.
+              const page =
+                checkedPage ?? (await currentSiteDocument(bound.windowId).catch(() => null));
+              if (
+                page &&
+                bound.id === page.tabId &&
+                bound.url === page.url &&
+                taskId === loop.taskId &&
+                connection === siteConnection() &&
+                siteAccessMode(page.url) !== 'denied' &&
+                !(siteOtpAllowed(page.url) && sitePasswordAllowed(page.url))
+              ) {
+                const { url: _url, ...target } = page;
+                state.siteAccessSuggestion = {
+                  target: { ...target, connection },
+                  mode: 'interactive',
+                  sensitive: true,
+                };
+              }
             }
             if (
               detailed.valid(operationConsent) &&
@@ -2195,8 +2223,9 @@ export function startRemoteBackground() {
             m.mode,
             m.mode === 'denied' ? null : m.durationMinutes,
             'origin',
-            false,
+            m.allowSensitive === true,
             check,
+            m.allowSensitive === true,
           );
           state.siteAccessSuggestion = undefined;
           clearPageContexts();

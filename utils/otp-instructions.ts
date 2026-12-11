@@ -15,7 +15,7 @@ export function sensitiveInputRule(
   if (!otpSites.length && !passwordSites.length) return DEFAULT_SENSITIVE_INPUT_RULE;
   const password = passwordSites.length
     ? 'Passwords and key fields require user input, except that the owner allowed Agent ' +
-      'password entry in the extension panel for these exact sites: ' +
+      'password entry in the extension panel for these site rules: ' +
       `${listSites(passwordSites)}. Only there, you may fill or type into a password field ` +
       'with a password or key the owner explicitly gave you for this task. Never guess, ' +
       'generate or try several passwords; do not use keypress in password fields; never ' +

@@ -16,6 +16,7 @@ const siteViewSchema = z.object({
   mode: siteModeSchema,
   durationMinutes: siteDurationSchema.optional(),
   expiresAt: z.number().int().nonnegative().nullable().optional(),
+  allowSensitive: z.literal(true).optional(),
 });
 const modeLabels = {
   interactive: 'siteAccessInteractive',
@@ -57,9 +58,13 @@ export function CurrentSiteAccess({
     duration: string;
     hasSavedRule: boolean;
     expiringBlock: boolean;
+    allowSensitive: boolean;
   } | null>(null);
+  // Owner-only password/key/OTP delegation (#68); off unless the saved rule has it.
+  const [allowSensitive, setAllowSensitive] = useState(false);
   const [mode, setMode] = useState<SiteMode>('read-only');
   const [duration, setDuration] = useState(String(minutesPerDay));
+  const [quickSensitiveDuration, setQuickSensitiveDuration] = useState(String(minutesPerDay));
   const { configured, keyId, relayUrl, siteAccessRevision, connected, connecting } = state;
 
   useEffect(() => {
@@ -121,31 +126,58 @@ export function CurrentSiteAccess({
 
   const savedDuration = site.durationMinutes;
   const defaultRule = savedDuration === undefined && site.expiresAt === undefined;
-  if (defaultRule && site.mode === 'interactive') return null;
+  const suggestion = state.siteAccessSuggestion;
+  const matchedSuggestion =
+    suggestion && sameCurrentSite(suggestion.target, site.target) ? suggestion : undefined;
+  // A password/key/OTP field was refused during the task on this page (#68).
+  const needsSensitive =
+    matchedSuggestion?.sensitive === true && site.mode !== 'denied' && !site.allowSensitive;
+  if (defaultRule && site.mode === 'interactive' && !needsSensitive) return null;
 
   const unchanged =
     editing?.hasSavedRule === true &&
     editing.mode === mode &&
-    (mode === 'denied' ? !editing.expiringBlock : editing.duration === duration);
+    (mode === 'denied'
+      ? !editing.expiringBlock
+      : editing.duration === duration &&
+        (mode !== 'interactive' || editing.allowSensitive === allowSensitive));
+  const sensitiveSelected = mode === 'interactive' && allowSensitive;
   const customDuration =
     typeof savedDuration === 'number' && !Object.hasOwn(durations, savedDuration);
   const blocked = site.mode === 'denied';
-  const suggestion = state.siteAccessSuggestion;
-  const matchedSuggestion =
-    suggestion && sameCurrentSite(suggestion.target, site.target) ? suggestion : undefined;
   const suggestedMode = matchedSuggestion?.mode;
-  const needsActions = site.mode === 'read-only' && suggestedMode === 'interactive';
-  const quickAccess = blocked || needsActions;
+  const needsActions =
+    site.mode === 'read-only' && suggestedMode === 'interactive' && !needsSensitive;
+  const quickAccess = blocked || needsActions || needsSensitive;
 
-  async function save(target: CurrentSiteTarget, mode: SiteMode, durationMinutes: number | null) {
+  async function save(
+    target: CurrentSiteTarget,
+    mode: SiteMode,
+    durationMinutes: number | null,
+    sensitive = false,
+  ) {
     if (pending) return;
-    const ok = await onSave({ type: 'remote-current-site-grant', target, mode, durationMinutes });
+    const ok = await onSave({
+      type: 'remote-current-site-grant',
+      target,
+      mode,
+      durationMinutes,
+      ...(sensitive ? { allowSensitive: true } : {}),
+    });
     if (ok) {
       setSite((current) =>
         current &&
         sameCurrentSite(current.target, target) &&
-        (current.mode !== mode || current.durationMinutes !== durationMinutes)
-          ? { ...current, mode, durationMinutes, expiresAt: undefined }
+        (current.mode !== mode ||
+          current.durationMinutes !== durationMinutes ||
+          (current.allowSensitive === true) !== sensitive)
+          ? {
+              ...current,
+              mode,
+              durationMinutes,
+              expiresAt: undefined,
+              allowSensitive: sensitive ? true : undefined,
+            }
           : current,
       );
       setEditing((current) => (current?.target === target ? null : current));
@@ -183,9 +215,11 @@ export function CurrentSiteAccess({
                 duration: initialDuration,
                 hasSavedRule: !defaultRule,
                 expiringBlock: blocked && typeof site.expiresAt === 'number',
+                allowSensitive: site.allowSensitive === true,
               });
               setMode(site.mode);
               setDuration(initialDuration);
+              setAllowSensitive(site.allowSensitive === true);
             }
           }}
         >
@@ -197,11 +231,13 @@ export function CurrentSiteAccess({
           {matchedSuggestion && (
             <p className="settings-hint current-site-access-hint" role="status">
               {t(
-                suggestedMode === 'interactive'
-                  ? 'currentSiteNeedsActions'
-                  : suggestedMode === 'read-only'
-                    ? 'currentSiteNeedsRead'
-                    : 'currentSiteTaskBlocked',
+                needsSensitive
+                  ? 'currentSiteNeedsSensitive'
+                  : suggestedMode === 'interactive'
+                    ? 'currentSiteNeedsActions'
+                    : suggestedMode === 'read-only'
+                      ? 'currentSiteNeedsRead'
+                      : 'currentSiteTaskBlocked',
               )}
             </p>
           )}
@@ -218,17 +254,51 @@ export function CurrentSiteAccess({
                   {t(label)}
                 </button>
               ))}
-            {quickInteractiveOptions.map(([label, durationMinutes]) => (
-              <button
-                key={label}
-                type="button"
-                className="btn btn-sm"
-                disabled={pending}
-                onClick={() => void save(site.target, 'interactive', durationMinutes)}
-              >
-                {t(label)}
-              </button>
-            ))}
+            {needsSensitive && (
+              <>
+                <select
+                  className="select current-site-access-sensitive-duration"
+                  aria-label={t('siteAccessDuration')}
+                  value={quickSensitiveDuration}
+                  disabled={pending}
+                  onChange={(event) => setQuickSensitiveDuration(event.target.value)}
+                >
+                  {(
+                    [
+                      [minutesPerDay, 'siteAccess1Day'],
+                      [7 * minutesPerDay, 'siteAccess7Days'],
+                      [30 * minutesPerDay, 'siteAccess30Days'],
+                    ] as const
+                  ).map(([minutes, label]) => (
+                    <option key={minutes} value={String(minutes)}>
+                      {t(label)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-sm current-site-access-allow-sensitive"
+                  disabled={pending}
+                  onClick={() =>
+                    void save(site.target, 'interactive', Number(quickSensitiveDuration), true)
+                  }
+                >
+                  {t('currentSiteAllowSensitive', { origin: site.target.origin })}
+                </button>
+              </>
+            )}
+            {!needsSensitive &&
+              quickInteractiveOptions.map(([label, durationMinutes]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pending}
+                  onClick={() => void save(site.target, 'interactive', durationMinutes)}
+                >
+                  {t(label)}
+                </button>
+              ))}
           </div>
           <p className="settings-hint current-site-access-expiry">{t('currentSiteQuickExpiry')}</p>
         </>
@@ -243,6 +313,7 @@ export function CurrentSiteAccess({
               editing.target,
               mode,
               mode === 'denied' || duration === 'permanent' ? null : Number(duration),
+              sensitiveSelected,
             );
           }}
         >
@@ -277,15 +348,39 @@ export function CurrentSiteAccess({
                       {t('currentSiteSavedMinutes', { minutes: savedDuration })}
                     </option>
                   )}
-                  {Object.entries(durations).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {t(label)}
-                    </option>
-                  ))}
+                  {Object.entries(durations)
+                    .filter(([value]) => !sensitiveSelected || value !== 'permanent')
+                    .map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {t(label)}
+                      </option>
+                    ))}
                 </select>
               </label>
             )}
           </div>
+          {mode === 'interactive' && (
+            <div className="site-access-otp current-site-access-sensitive">
+              <p className="settings-hint">{t('siteAccessInteractiveHint')}</p>
+              <label className="site-access-default-toggle">
+                <input
+                  type="checkbox"
+                  checked={allowSensitive}
+                  disabled={pending}
+                  aria-describedby="current-site-sensitive-hint"
+                  onChange={(event) => {
+                    setAllowSensitive(event.target.checked);
+                    if (event.target.checked && duration === 'permanent')
+                      setDuration(String(30 * minutesPerDay));
+                  }}
+                />
+                <span>{t('siteAccessAllowSensitive')}</span>
+              </label>
+              <p id="current-site-sensitive-hint" className="settings-hint">
+                {t('siteAccessAllowSensitiveHint')}
+              </p>
+            </div>
+          )}
           {defaultRule && <p className="settings-hint">{t('currentSiteDefaultRule')}</p>}
           {typeof site.expiresAt === 'number' && (
             <p className="settings-hint">
