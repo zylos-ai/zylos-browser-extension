@@ -364,6 +364,7 @@ export function CurrentSiteAccess({
             {credential.expiresAt === null
               ? t('credentialLongTerm')
               : remaining(credential.expiresAt)}
+            {site.mode !== 'interactive' && <> · {t('credentialReadOnlyInactive')}</>}
           </span>
           <span aria-hidden="true">·</span>
           <button

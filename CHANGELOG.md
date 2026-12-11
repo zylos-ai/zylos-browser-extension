@@ -4,21 +4,27 @@
 
 ### Added
 
-- Let the owner allow the Agent to fill passwords, keys and one-time codes per
-  site (#68). One "Allow filling passwords, keys and codes" checkbox, shown
-  for expiring "Allow actions" rules of any match type in the Add-rule form
-  and in the sidebar's current-site settings, replaces the separate OTP
-  checkbox. Off by default and settable only from the extension UI; it ends
-  with the rule. Earlier OTP-only rules keep working as saved. Read-back
-  values stay masked, key presses into these fields stay refused, and entered
-  values are kept only in worker memory for ten minutes to redact detailed
-  diagnostics. The Agent instructions name the allowed sites; elsewhere these
-  fields still return `SENSITIVE_INPUT`.
-- When a task's fill/type is refused on a password, key or one-time-code field
-  of the task page, the sidebar's current-site bar offers "Allow filling for 1
-  day" / "Allow filling for 7 days" for that exact origin (#68). Nothing is
-  granted until the owner clicks it. Blocked and read-only refusals keep the
-  existing quick Allow-actions grant.
+- Let the owner allow the Agent to fill passwords, keys and one-time codes
+  (#68). This is a credential-entry permission for one exact origin, separate
+  from site rules and with its own expiry (1 day, 7 days, 30 days or
+  long-term). It takes effect only while that origin's site rule allows
+  actions; domain and pattern rules cannot grant it, and revoking the site rule
+  leaves the permission in place but inactive (the sidebar marks it "site is
+  read-only, not in effect"). Off by default and settable only from the
+  extension UI (sidebar request card, current-site bar, settings page). The
+  separate OTP checkbox on rules is gone; earlier OTP-only rules keep working
+  as saved. Secrets are written into the authorized field after the same
+  last-moment check as ordinary typing. Read-back values stay masked, key
+  presses into these fields stay refused, and entered values are kept only in
+  worker memory for ten minutes to redact detailed diagnostics. The Agent
+  instructions name the allowed origins; elsewhere these fields still return
+  `SENSITIVE_INPUT`.
+- When a task's fill/type is refused on a password, key or one-time-code
+  field, the sidebar shows a compact request card for the refused frame's exact
+  origin: "Allow 1 day", "7 days", "Long-term" or "Don't allow" (#68). Nothing
+  is granted until the owner clicks. The Agent learns the decision in its next
+  result. Blocked and read-only refusals keep the existing quick Allow-actions
+  grant.
 - A × on the sidebar's current-site permission bar hides it; the "Show current
   site permissions in the sidebar" preference brings it back. Prompts a task
   needs (refused fields, blocked or read-only sites) still appear while

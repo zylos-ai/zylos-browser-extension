@@ -193,6 +193,22 @@ it('shows a long-term credential as such, without a remaining time', async () =>
   expect(credentialRow()!.textContent).toContain('credentialStatusOn');
   expect(credentialRow()!.textContent).toContain('credentialLongTerm');
   expect(credentialRow()!.textContent).not.toContain('accessRemaining');
+  expect(credentialRow()!.textContent).not.toContain('credentialReadOnlyInactive');
+});
+
+it('marks a credential as not in effect while the site is read-only', async () => {
+  const credentials = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      origin: target.origin,
+      createdAt: Date.now() - 1000,
+      expiresAt: null,
+    },
+  ];
+  site = { target, mode: 'read-only' };
+  await renderWith({ siteAccess: { grants: [], audit: [], defaults: [], credentials } });
+  expect(credentialRow()!.textContent).toContain('credentialStatusOn');
+  expect(credentialRow()!.textContent).toContain('credentialReadOnlyInactive');
 });
 
 it('shows the compact request card after a refused field; only the owner click grants', async () => {

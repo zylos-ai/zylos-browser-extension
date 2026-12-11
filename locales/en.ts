@@ -85,6 +85,7 @@ export default {
   credentialDeny: "Don't allow",
   credentialRequestHint: 'Values are never saved. Revoke anytime in Settings.',
   credentialStatusOn: 'Can fill passwords',
+  credentialReadOnlyInactive: 'site is read-only, not in effect',
   credentialLongTerm: 'Long-term',
   siteCredentialNoExpiry: 'Long-term, until revoked',
   accessRemainingDays: '{count}d left',

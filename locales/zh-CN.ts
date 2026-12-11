@@ -77,6 +77,7 @@ export default {
   credentialDeny: '不允许',
   credentialRequestHint: '值不会保存，可在设置里撤回',
   credentialStatusOn: '可填写密码',
+  credentialReadOnlyInactive: '站点只读，暂不生效',
   credentialLongTerm: '长期',
   siteCredentialNoExpiry: '长期有效，撤回前一直生效',
   accessRemainingDays: '剩余 {count} 天',

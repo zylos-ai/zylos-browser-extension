@@ -2632,7 +2632,13 @@ async function executeInternal(
         params.type === 'mousePressed'
       )
         options?.beforeInput?.();
-      if (method === 'Input.insertText') {
+      // An owner-allowed secret is written into its element directly (#68), not
+      // via Input.insertText; it must pass the same last-moment input gate.
+      const sensitiveWrite =
+        method === 'Runtime.callFunctionOn' &&
+        (params.arguments as Array<{ value?: unknown }> | undefined)?.[0]?.value ===
+          'write-sensitive';
+      if (method === 'Input.insertText' || sensitiveWrite) {
         options?.beforeInput?.();
         if (checkpoint) {
           checkpoint.validate();

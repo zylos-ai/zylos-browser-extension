@@ -71,24 +71,37 @@ typing and submissions; interactive access permits actions, while password/OTP
 field protections remain. Authorized page content can reach your Relay and Agent
 through the usual task observations. Only the local panel can change permissions.
 
-An expiring interactive rule (exact site, domain or pattern) can optionally let
-the Agent fill password, key and one-time-code (OTP) fields on the matching
-sites, using the single "Allow filling passwords, keys and codes" option in the panel's Add-rule form or the sidebar's current-site
-settings (#54, #68). It is off by default and only the local extension UI can
-turn it on; the Agent, Relay and webpages cannot. It ends when the rule expires,
-is replaced or is revoked; read-only and blocked rules and default rules never
-allow it. Rules saved by earlier versions that allow only OTP entry, or only
-password entry, keep exactly that scope. The extension checks the rule for the
-field's own frame on every input step, and the Agent still cannot use key
-presses in password or OTP fields. Field values stay redacted in page
+Filling password, key and one-time-code (OTP) fields needs two separate
+switches (#54, #68). The first is the site rule: the field's own frame must be
+on a site where actions are allowed. The second is a credential-entry
+permission for one exact origin (scheme, host and port), with its own expiry:
+1 day, 7 days, 30 days or long-term (no expiry until you revoke it). Site rules
+of any kind, including domain and pattern rules, cannot grant password entry by
+themselves; only an exact-origin credential-entry permission can. Both switches
+are off by default and only the local extension UI can turn them on: the
+sidebar's request card, the sidebar's current-site bar, or the settings page.
+The Agent, Relay and webpages cannot. The two switches are independent.
+Revoking or narrowing the site rule does not delete the credential-entry
+permission, but it stops taking effect: while the site is read-only or blocked
+the sidebar shows it as "site is read-only, not in effect", and filling is
+refused. It takes effect again if actions are allowed again before it expires.
+Revoke the credential-entry permission itself in the sidebar or the settings
+page to remove it. Rules saved by earlier versions that allow only OTP entry
+keep allowing OTP entry while they are active. The extension checks both
+switches for the field's own frame on every input step, and the value is
+written only after the same last-moment check that ordinary typing passes (task
+still valid, no new owner message, extension online). The Agent still cannot
+use key presses in password or OTP fields. Field values stay redacted in page
 observations. A password, key or code the Agent enters is kept only in worker
 memory for up to ten minutes so detailed diagnostics can redact it; it is never
 stored. The access history records an `otp-fill` or `password-fill` entry with
 the origin only. Password fields are `input[type=password]`; a field a page has
 switched to plain text (for example with a "show password" button) is not
-recognized as a password field. When the extension refuses such a field on the
-task page, the sidebar offers this option for that exact origin; nothing changes
-until you click it there.
+recognized as a password field. When the extension refuses such a field during
+a task, the sidebar shows a request card for the exact origin of the refused
+frame (which can be an embedded frame of another site); nothing changes until
+you click Allow there. Allowing or refusing is reported to the Agent in its
+next result.
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and
