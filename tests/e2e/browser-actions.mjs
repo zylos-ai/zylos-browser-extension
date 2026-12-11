@@ -2497,14 +2497,6 @@ try {
       request = await nextRound(request);
       return request.request.execution;
     };
-    await action('open', { url: url + 'far-frame' });
-    const ref = async () =>
-      (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
-    const denied = await action('fill', { ref: await ref(), text: 'e2e-secret-68' });
-    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
-    const suggestion = (await panelState()).siteAccessSuggestion;
-    assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
-    assert.equal(suggestion?.credentialOrigin, undefined, JSON.stringify(suggestion));
     const shot = async (name) => {
       if (!process.env.E2E_SCREENSHOT_DIR) return;
       await fs.mkdir(process.env.E2E_SCREENSHOT_DIR, { recursive: true });
@@ -2514,6 +2506,7 @@ try {
         { width: 400, height: 760, deviceScaleFactor: 2, mobile: false },
         sessionId,
       );
+      await new Promise((resolve) => setTimeout(resolve, 300));
       const image = await cdp('Page.captureScreenshot', { format: 'png' }, sessionId);
       await cdp('Emulation.clearDeviceMetricsOverride', {}, sessionId);
       await fs.writeFile(
@@ -2521,24 +2514,34 @@ try {
         Buffer.from(image.data, 'base64'),
       );
     };
-    const clicked = await eventually(
-      () =>
-        previewPanel(`(() => {
-          const button = [...document.querySelectorAll('button')].find((b) =>
-            /Allow filling for 1 day|允许填写 1 天/.test(b.textContent));
-          return button ? 'found' : '';
-        })()`),
-      8000,
-    ).catch(() => '');
-    console.log('E2E68 prompt rendered in panel:', clicked === 'found');
+    const pageOrigin = new URL(url).origin;
+    const barText = (selector) =>
+      previewPanel(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
+    await action('open', { url: url + 'far-frame' });
+    // Default rule, no credential, no request: nothing above the chat.
+    console.log('E2E68 default state bar:', JSON.stringify(await barText('.current-site-access')));
+    await shot('e2e68-default');
+    const ref = async () =>
+      (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
+    const denied = await action('fill', { ref: await ref(), text: 'e2e-secret-68' });
+    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    // The Agent learns the owner is being asked, in the same execution results.
+    const asked = denied.results.find((result) => result.method === 'owner-permission');
+    console.log('E2E68 Agent told about the prompt:', asked?.status, asked?.origin);
+    assert.equal(asked?.status, 'requested', JSON.stringify(denied.results));
+    const suggestion = (await panelState()).siteAccessSuggestion;
+    assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
+    assert.equal(suggestion?.credentialOrigin, undefined, JSON.stringify(suggestion));
+    const card = await eventually(() => barText('.current-site-credential-request'), 8000).catch(
+      () => '',
+    );
+    console.log('E2E68 request card:', JSON.stringify(card));
+    assert.ok(card.includes(pageOrigin), card);
+    assert.match(card, /Agent wants to fill a password on|Agent 想在/);
+    assert.match(card, /Don't allow|不允许/);
     await shot('e2e68-prompt');
-    if (clicked === 'found')
-      await previewPanel(`[...document.querySelectorAll('button')].find((b) =>
-        /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)).click()`);
-    else
-      await previewPanel(
-        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-grant', target: suggestion.target, origin: suggestion.target.origin, durationMinutes: 1440 })})`,
-      );
+    await previewPanel(`[...document.querySelectorAll('.current-site-credential-request button')]
+      .find((b) => /^(Allow 1 day|允许 1 天)$/.test(b.textContent.trim())).click()`);
     await eventually(
       async () => ((await panelState()).siteAccess?.credentials ?? []).length > 0,
       8000,
@@ -2558,19 +2561,20 @@ try {
     );
     console.log('E2E68 loop still active after grant:', (await panelState()).loopActive);
     assert.equal((await panelState()).loopActive, true, 'the grant must not end the task');
-    const shownOn = await eventually(
-      () =>
-        previewPanel(
-          `/Fill passwords[\\s\\S]*\\bAllowed\\b|填写密码[\\s\\S]*已允许/.test(document.body.innerText) ? 'on' : ''`,
-        ),
+    const statusLine = await eventually(
+      () => barText('.current-site-access-credential'),
       5000,
     ).catch(() => '');
-    console.log('E2E68 sidebar shows the switch on:', shownOn === 'on');
+    console.log('E2E68 status line after allow:', JSON.stringify(statusLine));
     await shot('e2e68-after-allow');
+    assert.match(
+      statusLine,
+      /^(Can fill passwords · 1d left|可填写密码 · 剩余 1 天)\s*·\s*(Revoke|撤回)$/,
+    );
     assert.equal(
-      shownOn,
-      'on',
-      'sidebar must show the password switch as on right after the grant',
+      await previewPanel("!!document.querySelector('.current-site-credential-request')"),
+      false,
+      'the request card collapses after the grant',
     );
     const ended = await (async () => {
       try {
@@ -2606,6 +2610,16 @@ try {
     const inspected = await action('inspect', { ref: await ref() });
     assert.ok(!JSON.stringify(inspected).includes('e2e-secret-68'), 'value must stay masked');
     console.log('E2E68 page value set, Agent read-back masked');
+    // A custom expiring rule on the same page: widening, so the task continues.
+    await previewPanel(
+      `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-current-site-grant', target: suggestion.target, mode: 'interactive', durationMinutes: 1440 })})`,
+    );
+    const customLine = await eventually(async () => {
+      const text = await barText('.current-site-access-summary');
+      return /1d left|剩余 1 天|23h left|剩余 23 小时/.test(text) && text;
+    }, 5000).catch(() => '');
+    console.log('E2E68 custom rule line:', JSON.stringify(customLine));
+    await shot('e2e68-custom-rule');
     // Settings page: add a 30-day credential entry for another exact origin.
     await previewPanel("document.querySelector('.settings-button').click()");
     await eventually(() => previewPanel("!!document.querySelector('.site-access-link')"));
@@ -2616,7 +2630,7 @@ try {
       await previewPanel(
         "[...document.querySelector('#site-credential-duration').options].map(o=>o.value)",
       ),
-      ['1', '7', '30'],
+      ['1', '7', '30', 'permanent'],
     );
     await cdp(
       'Runtime.evaluate',
@@ -2627,7 +2641,7 @@ try {
     await previewPanel(`(() => {
       const select = document.querySelector('#site-credential-duration');
       const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-      set.call(select, '30');
+      set.call(select, 'permanent');
       select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await previewPanel("document.querySelector('.site-credential-add').requestSubmit()");
@@ -2639,15 +2653,44 @@ try {
     const added = (await panelState()).siteAccess.credentials.find(
       (entry) => entry.origin === 'https://accounts.example.com',
     );
-    assert.equal(added.expiresAt - added.createdAt, 30 * 86400_000);
-    console.log('E2E68 settings page added a 30-day entry:', added.origin);
+    assert.equal(added.expiresAt, null, JSON.stringify(added));
+    console.log('E2E68 settings page added a long-term entry:', added.origin, added.expiresAt);
     await previewPanel(
       "document.querySelector('.site-access-credentials').scrollIntoView({block:'start'})",
     );
     await shot('e2e68-settings');
     await previewPanel("document.querySelector('.settings-button').click()");
-    await finishLoop(request, 'Password filled after owner allowed it');
+    async function siteRuleShots() {
+      for (const [mode, name, label] of [
+        ['read-only', 'e2e68-read-only', /Read only|只读/],
+        ['denied', 'e2e68-denied', /Deny access|禁止访问/],
+      ]) {
+        await previewPanel(
+          `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-access-grant', origin: pageOrigin, mode, durationMinutes: mode === 'denied' ? null : 1440 })})`,
+        );
+        const line = await eventually(async () => {
+          const text = await barText('.current-site-access-summary');
+          return label.test(text) && text;
+        }, 5000).catch(() => '');
+        console.log(`E2E68 ${mode} line:`, JSON.stringify(line));
+        await shot(name);
+      }
+      for (const grant of (await panelState()).siteAccess.grants.filter(
+        (entry) => entry.origin === pageOrigin,
+      ))
+        await previewPanel(
+          `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-access-revoke', id: grant.id })})`,
+        );
+    }
+    try {
+      await finishLoop(request, 'Password filled after owner allowed it');
+    } finally {
+      // Read-only and blocked states of the same bar (narrowing; after the task, and
+      // also when the environment-dependent C4 sender above fails).
+      await siteRuleShots();
+    }
   });
+
   await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {
     let request = await askLoop('Loop: fill a password in an embedded login frame');
     const action = async (method, params = {}) => {
@@ -2675,22 +2718,18 @@ try {
     const shown = await eventually(
       () =>
         previewPanel(`(() => {
-          const row = document.querySelector('.current-site-access-credential');
-          return row && row.textContent.includes(${JSON.stringify(frameOrigin)}) &&
-            [...row.querySelectorAll('button')].some((b) =>
-              /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)) ? 'found' : '';
+          const card = document.querySelector('.current-site-credential-request');
+          return card && card.textContent.includes(${JSON.stringify(frameOrigin)}) &&
+            [...card.querySelectorAll('button')].some((b) =>
+              /^(Allow 1 day|允许 1 天)$/.test(b.textContent.trim())) ? 'found' : '';
         })()`),
       8000,
     ).catch(() => '');
     console.log('E2E68 frame prompt names the frame origin:', shown === 'found');
-    if (shown === 'found')
-      await previewPanel(`[...document.querySelector('.current-site-access-credential')
-        .querySelectorAll('button')].find((b) =>
-        /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)).click()`);
-    else
-      await previewPanel(
-        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-grant', target: suggestion.target, origin: frameOrigin, durationMinutes: 1440 })})`,
-      );
+    assert.equal(shown, 'found', 'the request card names the refused frame origin');
+    await previewPanel(`[...document.querySelector('.current-site-credential-request')
+      .querySelectorAll('button')].find((b) =>
+      /^(Allow 1 day|允许 1 天)$/.test(b.textContent.trim())).click()`);
     await eventually(
       async () =>
         ((await panelState()).siteAccess?.credentials ?? []).some(

@@ -214,23 +214,59 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--color-base-300);
   font-size: 12px;
+  line-height: 1.4;
+}
+
+/* One type size inside the bar; buttons look like buttons, not headings. */
+.current-site-access .btn {
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .current-site-access-summary {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-height: 28px;
 }
 
 .current-site-access-origin {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
 }
 
-.current-site-access-summary [role='status'] {
+.current-site-access-origin-head {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 2ch;
+}
+
+.current-site-access-origin-tail {
+  flex-shrink: 0;
+}
+
+.current-site-access-state {
+  flex-shrink: 0;
   white-space: nowrap;
+  color: var(--color-muted);
+}
+
+.current-site-access-edit {
+  flex-shrink: 0;
+  height: 24px;
+  min-height: 24px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-base-300);
+}
+
+.current-site-access-hide {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
 }
 
 .current-site-access-form {
@@ -259,11 +295,6 @@
   width: 100%;
 }
 
-.current-site-access[data-restricted='true'] .current-site-access-origin {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
 .current-site-access-quick {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -285,15 +316,60 @@
   margin-bottom: 4px;
 }
 
-.current-site-access-credential {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--color-base-300);
+/* Credential request (#68): compact card, shown only after a refused field. */
+.current-site-credential-request {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-base-300);
+  border-radius: 8px;
+  background: var(--color-base-200);
 }
 
-.current-site-access-credential .current-site-access-summary > span:first-child {
-  flex: 1;
-  min-width: 0;
+.current-site-credential-title {
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.current-site-credential-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.current-site-credential-actions .btn {
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+
+.current-site-credential-deny {
+  margin-left: auto;
+}
+
+.current-site-credential-request .settings-hint {
+  margin: 0;
+  font-size: 11px;
+}
+
+/* Credential status: one line, "可填写密码 · 剩余 1 天 · 撤回". */
+.current-site-access-credential {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  color: var(--color-muted);
+}
+
+.current-site-access-link {
+  height: auto;
+  min-height: 0;
+  padding: 0 2px;
+  color: var(--color-primary);
+  text-decoration: underline;
 }
 
 .site-credential-add {

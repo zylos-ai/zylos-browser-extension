@@ -69,7 +69,8 @@ export const siteGrantSchema = z
   );
 /**
  * Owner-only permission to let the Agent fill password, key and one-time-code
- * fields (#68). Independent of the site rule, always expiring, exact origin only.
+ * fields (#68). Independent of the site rule, exact origin only, either expiring
+ * (at most 30 days) or long-term (`expiresAt: null`) until the owner revokes it.
  * It never makes a site operable by itself: the site rule must be interactive.
  */
 export const siteCredentialSchema = z
@@ -77,19 +78,22 @@ export const siteCredentialSchema = z
     id: z.string().uuid(),
     origin: originSchema,
     createdAt: timestamp,
-    expiresAt: timestamp,
+    expiresAt: timestamp.nullable(),
   })
   .strict()
   .refine(
     (entry) =>
-      entry.expiresAt > entry.createdAt && entry.expiresAt - entry.createdAt <= MAX_GRANT_MS,
+      entry.expiresAt === null ||
+      (entry.expiresAt > entry.createdAt && entry.expiresAt - entry.createdAt <= MAX_GRANT_MS),
     'Invalid credential permission lifetime',
   );
+/** Minutes, or `null` for a long-term permission that lasts until revoked. */
 export const siteCredentialDurationSchema = z
   .number()
   .int()
   .min(5)
-  .max(30 * 24 * 60);
+  .max(30 * 24 * 60)
+  .nullable();
 export const siteAccessEventSchema = z
   .object({
     id: z.string().uuid(),
@@ -182,13 +186,16 @@ function liveGrant(url: unknown) {
       (grant.expiresAt === null || grant.expiresAt > now),
   );
 }
+function credentialLive(entry: SiteCredential, now = Date.now()) {
+  return entry.expiresAt === null || entry.expiresAt > now;
+}
 function liveCredential(url: unknown) {
   if (!initialized || recoveryRequired) return;
   const origin = originOf(url);
   if (!origin) return;
   const now = Date.now();
   return credentials.findLast(
-    (entry) => entry.origin === origin && entry.createdAt <= now && entry.expiresAt > now,
+    (entry) => entry.origin === origin && entry.createdAt <= now && credentialLive(entry, now),
   );
 }
 function decision(url: unknown) {
@@ -393,11 +400,12 @@ export function revokeSiteAccess(id: string): Promise<void> {
 
 /**
  * Owner-only: let the Agent fill password/key/OTP fields on this exact origin
- * (#68) for a limited time. Effective only while the site rule is interactive.
+ * (#68) for a limited time, or long-term when `durationMinutes` is null.
+ * Effective only while the site rule is interactive.
  */
 export function grantSiteCredential(
   origin: string,
-  durationMinutes: number,
+  durationMinutes: number | null,
   assertTarget?: () => Promise<void>,
 ): Promise<void> {
   const epoch = generation;
@@ -412,10 +420,10 @@ export function grantSiteCredential(
       id: crypto.randomUUID(),
       origin,
       createdAt: now,
-      expiresAt: now + durationMinutes * 60_000,
+      expiresAt: durationMinutes === null ? null : now + durationMinutes * 60_000,
     });
     const next = [
-      ...credentials.filter((value) => value.origin !== origin && value.expiresAt > now),
+      ...credentials.filter((value) => value.origin !== origin && credentialLive(value, now)),
       entry,
     ];
     if (next.length > MAX_GRANTS) fail('SITE_ACCESS_LIMIT');
@@ -425,7 +433,8 @@ export function grantSiteCredential(
         id: crypto.randomUUID(),
         at: now,
         origin,
-        action: 'grant-credential',
+        // The audit shows whether the owner chose an expiring or long-term permission.
+        action: durationMinutes === null ? 'grant-credential-long-term' : 'grant-credential',
         allowed: true,
         grantId: entry.id,
       },
@@ -465,7 +474,9 @@ export function revokeSiteCredential(id: string): Promise<void> {
 }
 
 /** The live credential-entry permission for the exact origin of a URL, if any. */
-export function siteCredentialAccess(url: unknown): { id: string; expiresAt: number } | undefined {
+export function siteCredentialAccess(
+  url: unknown,
+): { id: string; expiresAt: number | null } | undefined {
   const entry = liveCredential(url);
   return entry && { id: entry.id, expiresAt: entry.expiresAt };
 }

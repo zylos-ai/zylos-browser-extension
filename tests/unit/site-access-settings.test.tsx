@@ -356,3 +356,36 @@ it('keeps the legacy OTP badge and lists credential sites with expiry and revoke
     id: '22222222-2222-4222-8222-222222222222',
   });
 });
+
+it('adds a long-term credential entry and lists it without an expiry time', async () => {
+  const now = Date.now();
+  state.siteAccess!.credentials = [
+    {
+      id: '33333333-3333-4333-8333-333333333333',
+      origin: 'https://forever.example',
+      createdAt: now,
+      expiresAt: null,
+    },
+  ];
+  await render();
+  const list = container.querySelector('.site-access-credentials')!;
+  expect(list.textContent).toContain('siteCredentialNoExpiry');
+  expect(list.querySelector('time')).toBeNull();
+  expect(
+    [...container.querySelectorAll<HTMLOptionElement>('#site-credential-duration option')].map(
+      (option) => option.value,
+    ),
+  ).toEqual(['1', '7', '30', 'permanent']);
+  await setValue('#site-credential-origin', 'https://accounts.example.com');
+  await setValue('#site-credential-duration', 'permanent');
+  await act(async () => {
+    container
+      .querySelector('.site-credential-add')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://accounts.example.com',
+    durationMinutes: null,
+  });
+});

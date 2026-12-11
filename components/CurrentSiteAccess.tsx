@@ -32,10 +32,12 @@ const quickInteractiveOptions = [
   ['currentSiteInteractiveShortTerm', minutesPerDay],
   ['currentSiteInteractiveLongTerm', null],
 ] as const;
-// Credential entry (password/key/OTP, #68) is its own expiring permission.
+// Credential entry (password/key/OTP, #68) is its own permission: the primary
+// short grant first, then a week and long-term (until revoked).
 const credentialOptions = [
-  ['currentSiteAllowSensitive1Day', minutesPerDay],
-  ['currentSiteAllowSensitive7Days', 7 * minutesPerDay],
+  ['credentialAllow1Day', minutesPerDay],
+  ['credentialAllow7Days', 7 * minutesPerDay],
+  ['credentialAllowLongTerm', null],
 ] as const;
 const durations = {
   [minutesPerDay]: 'siteAccess1Day',
@@ -43,6 +45,19 @@ const durations = {
   [30 * minutesPerDay]: 'siteAccess30Days',
   permanent: 'currentSiteLongTerm',
 } as const;
+
+/** Origin with a middle ellipsis: the head shrinks first, the end stays readable. */
+function Origin({ origin }: { origin: string }) {
+  const tail = origin.length > 24 ? origin.slice(-12) : '';
+  return (
+    <span className="current-site-access-origin" title={origin}>
+      <span className="current-site-access-origin-head">
+        {tail ? origin.slice(0, -12) : origin}
+      </span>
+      {tail && <span className="current-site-access-origin-tail">{tail}</span>}
+    </span>
+  );
+}
 
 export function CurrentSiteAccess({
   state,
@@ -145,7 +160,7 @@ export function CurrentSiteAccess({
     (entry) =>
       entry.origin === credentialOrigin &&
       entry.createdAt <= renderNow &&
-      entry.expiresAt > renderNow,
+      (entry.expiresAt === null || entry.expiresAt > renderNow),
   );
   // A password/key/OTP field was refused during the task on this page (#68).
   const needsSensitive =
@@ -166,7 +181,7 @@ export function CurrentSiteAccess({
   const actionNeeded = needsSensitive || needsActions || (blocked && !!matchedSuggestion);
   if (!barVisible && !actionNeeded && !editing) return null;
 
-  async function allowCredential(target: CurrentSiteTarget, durationMinutes: number) {
+  async function allowCredential(target: CurrentSiteTarget, durationMinutes: number | null) {
     if (pending) return;
     // Separate from the site rule; widening, so the running task continues.
     const ok = await onSave({
@@ -181,9 +196,15 @@ export function CurrentSiteAccess({
   function remaining(expiresAt: number) {
     const minutes = Math.max(1, Math.ceil((expiresAt - renderNow) / 60_000));
     if (minutes >= minutesPerDay)
-      return t('credentialEntryDays', { count: Math.floor(minutes / minutesPerDay) });
-    if (minutes >= 60) return t('credentialEntryHours', { count: Math.floor(minutes / 60) });
-    return t('credentialEntryMinutes', { count: minutes });
+      return t('accessRemainingDays', { count: Math.floor(minutes / minutesPerDay) });
+    if (minutes >= 60) return t('accessRemainingHours', { count: Math.floor(minutes / 60) });
+    return t('accessRemainingMinutes', { count: minutes });
+  }
+
+  async function dismissCredential(target: CurrentSiteTarget) {
+    if (pending) return;
+    // Panel only: no permission changes and the task keeps running.
+    await onSave({ type: 'remote-site-credential-dismiss', target });
   }
 
   async function save(target: CurrentSiteTarget, mode: SiteMode, durationMinutes: number | null) {
@@ -214,14 +235,18 @@ export function CurrentSiteAccess({
       aria-label={t('currentSiteAccess')}
     >
       <div className="current-site-access-summary">
-        <span className="current-site-access-origin" title={site.target.origin}>
-          {site.target.origin}
+        <Origin origin={site.target.origin} />
+        <span className="current-site-access-state">
+          <span role="status">{t(modeLabels[site.mode])}</span>
+          {typeof site.expiresAt === 'number' && site.expiresAt > renderNow && (
+            <span className="current-site-access-remaining"> · {remaining(site.expiresAt)}</span>
+          )}
         </span>
-        <span role="status">{t(modeLabels[site.mode])}</span>
         <button
           type="button"
-          className="btn btn-ghost btn-xs"
+          className="btn btn-ghost btn-xs current-site-access-edit"
           aria-expanded={editing !== null}
+          aria-label={t('currentSiteAccess')}
           disabled={pending}
           onClick={() => {
             if (editing) {
@@ -243,7 +268,7 @@ export function CurrentSiteAccess({
             }
           }}
         >
-          {t(quickAccess ? 'currentSiteMoreSettings' : 'currentSiteAccess')}
+          {t('currentSiteChange')}
         </button>
         <button
           type="button"
@@ -299,53 +324,58 @@ export function CurrentSiteAccess({
           <p className="settings-hint current-site-access-expiry">{t('currentSiteQuickExpiry')}</p>
         </>
       )}
-      {!blocked && (credential || needsSensitive || !editing) && (
+      {!blocked && needsSensitive && (
         <div
-          className="current-site-access-credential"
-          data-restricted={needsSensitive}
+          className="current-site-credential-request"
+          role="group"
           aria-label={t('credentialEntry')}
         >
-          <div className="current-site-access-summary">
-            <span>{t('credentialEntry')}</span>
-            <span role="status">
-              {credential
-                ? `${t('credentialEntryOn')} · ${remaining(credential.expiresAt)}`
-                : t('credentialEntryOff')}
-            </span>
-            {credential && (
+          <p className="current-site-credential-title" role="status">
+            {t('credentialRequest', { origin: credentialOrigin })}
+          </p>
+          <div className="current-site-credential-actions">
+            {credentialOptions.map(([label, durationMinutes], index) => (
               <button
+                key={label}
                 type="button"
-                className="btn btn-ghost btn-xs"
+                className={`btn btn-sm${index === 0 ? ' btn-primary' : ''}`}
                 disabled={pending}
-                onClick={() =>
-                  void onSave({ type: 'remote-site-credential-revoke', id: credential.id })
-                }
+                onClick={() => void allowCredential(site.target, durationMinutes)}
               >
-                {t('siteAccessRevoke')}
+                {t(label)}
               </button>
-            )}
+            ))}
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost current-site-credential-deny"
+              disabled={pending}
+              onClick={() => void dismissCredential(site.target)}
+            >
+              {t('credentialDeny')}
+            </button>
           </div>
-          {needsSensitive && (
-            <p className="settings-hint current-site-access-hint" role="status">
-              {t('currentSiteNeedsSensitive')}
-            </p>
-          )}
-          {!credential && (
-            <div className="current-site-access-quick">
-              {credentialOptions.map(([label, durationMinutes]) => (
-                <button
-                  key={label}
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={pending}
-                  onClick={() => void allowCredential(site.target, durationMinutes)}
-                >
-                  {t(label)}
-                </button>
-              ))}
-            </div>
-          )}
-          <p className="settings-hint">{t('credentialEntryHint', { origin: credentialOrigin })}</p>
+          <p className="settings-hint">{t('credentialRequestHint')}</p>
+        </div>
+      )}
+      {!blocked && credential && (
+        <div className="current-site-access-credential" aria-label={t('credentialEntry')}>
+          <span role="status" title={credentialOrigin}>
+            {t('credentialStatusOn')} ·{' '}
+            {credential.expiresAt === null
+              ? t('credentialLongTerm')
+              : remaining(credential.expiresAt)}
+          </span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="btn btn-link btn-xs current-site-access-link"
+            disabled={pending}
+            onClick={() =>
+              void onSave({ type: 'remote-site-credential-revoke', id: credential.id })
+            }
+          >
+            {t('siteAccessRevoke')}
+          </button>
         </div>
       )}
       {editing && (

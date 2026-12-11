@@ -192,6 +192,7 @@ import {
   signIn as workspaceSignIn,
   signOut as workspaceSignOut,
 } from '../../utils/workspace/sign-in';
+import { credentialNote } from '../../utils/otp-instructions';
 
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
@@ -983,6 +984,12 @@ export function startRemoteBackground() {
                     ? { credentialOrigin: frameOrigin }
                     : {}),
                 };
+                // Delivered with this round's results, so even a blocked reply can
+                // tell the owner where to allow it (the Agent never sees a value).
+                loop.noteForAgent(
+                  taskId,
+                  credentialNote('requested', frameOrigin || target.origin),
+                );
               }
             }
             if (
@@ -2309,6 +2316,9 @@ export function startRemoteBackground() {
           await check();
           // Widening only: the running task continues and the Agent can retry.
           await grantSiteCredential(m.origin, m.durationMinutes, check);
+          const asked = state.siteAccessSuggestion;
+          if (asked?.sensitive && sameCurrentSite(asked.target, m.target))
+            loop.noteForAgent(loop.taskId, credentialNote('allowed', m.origin, m.durationMinutes));
           clearPageContexts();
           publish();
           return snapshot();
@@ -2330,6 +2340,19 @@ export function startRemoteBackground() {
           } finally {
             publish();
           }
+          return snapshot();
+        }
+        case 'remote-site-credential-dismiss': {
+          // Panel-only: no permission changes, and the task keeps running.
+          const asked = state.siteAccessSuggestion;
+          if (asked?.sensitive && sameCurrentSite(asked.target, m.target)) {
+            state.siteAccessSuggestion = undefined;
+            loop.noteForAgent(
+              loop.taskId,
+              credentialNote('declined', asked.credentialOrigin ?? asked.target.origin),
+            );
+          }
+          publish();
           return snapshot();
         }
         case 'remote-site-access-reset': {

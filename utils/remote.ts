@@ -242,6 +242,7 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   // Settings page: grant credential entry for a typed exact origin (no open page needed).
+  // `durationMinutes: null` is long-term (until revoked) for both grant messages.
   z
     .object({
       type: z.literal('remote-site-credential-add'),
@@ -250,6 +251,11 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('remote-site-credential-revoke'), id: z.string().uuid() }).strict(),
+  // Sidebar "不允许" on a credential request: clears the panel prompt only; no
+  // permission changes and the running task continues (the Agent is told).
+  z
+    .object({ type: z.literal('remote-site-credential-dismiss'), target: currentSiteTargetSchema })
+    .strict(),
   z.object({ type: z.literal('remote-site-access-reset') }).strict(),
   z
     .object({

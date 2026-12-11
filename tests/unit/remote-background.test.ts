@@ -36,7 +36,13 @@ vi.mock('../../utils/browser-round', () => ({
     const results = [];
     for (const action of actions) {
       active();
-      results.push(await call(action.method, action.params, id, action.timeoutMs));
+      try {
+        results.push(await call(action.method, action.params, id, action.timeoutMs));
+      } catch (error: any) {
+        // Like the real round: a refused field is a result, not a lost round.
+        if (error?.code !== 'SENSITIVE_INPUT') throw error;
+        results.push({ method: action.method, status: 'error', error: { code: error.code } });
+      }
     }
     active();
     return {
@@ -327,9 +333,17 @@ describe('decision transport background', () => {
         allowSensitive: true,
       }).success,
     ).toBe(false);
-    // Credential entry is a separate, expiring, exact-origin permission.
+    // Credential entry is a separate exact-origin permission: ≤30 days or long-term (null).
+    expect(
+      remoteRequestSchema.safeParse({
+        type: 'remote-site-credential-grant',
+        target,
+        origin: target.origin,
+        durationMinutes: null,
+      }).success,
+    ).toBe(true);
     for (const malformed of [
-      { origin: target.origin, durationMinutes: null },
+      { origin: target.origin },
       { origin: target.origin, durationMinutes: 43201 },
       { origin: 'https://example.com:8443/billing', durationMinutes: 1440 },
     ])
@@ -2165,6 +2179,85 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).audit.map((event: any) => event.action)).toEqual(
       expect.arrayContaining(['grant-credential', 'revoke-credential']),
     );
+  });
+
+  it('tells the Agent about the prompt and the owner answer in the next execution results (#68)', async () => {
+    const ws = await refusedField();
+    const owner = (request: any) =>
+      (request.execution.results as any[]).filter((r) => r.method === 'owner-permission');
+    const refused = ws.last('agent-request')! as any;
+    expect(JSON.stringify(refused.execution.results)).toContain('SENSITIVE_INPUT');
+    expect(owner(refused)).toMatchObject([
+      { status: 'requested', permission: 'credential-entry', origin: 'https://example.com' },
+    ]);
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    executor.release.mockClear();
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-grant',
+          target: suggestion.target,
+          origin: 'https://example.com',
+          durationMinutes: null,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(executor.release).not.toHaveBeenCalled();
+    expect(((await state()).siteAccess as any).credentials).toMatchObject([
+      { origin: 'https://example.com', expiresAt: null },
+    ]);
+    // Nothing is pushed by itself; it rides on the next round's results, once.
+    await respond(
+      ws,
+      refused,
+      { kind: 'actions', actions: [{ method: 'find', params: { selector: 'input' } }] },
+      2,
+    );
+    const next = ws.last('agent-request')! as any;
+    expect(next.id).not.toBe(refused.id);
+    expect(owner(next)).toMatchObject([{ status: 'allowed', origin: 'https://example.com' }]);
+    expect(owner(next)[0].note).toContain('until revoked');
+    expect(next.execution.results.at(-1)).toEqual({ ran: 'find' });
+    expect(next.execution.instructions).toContain('https://example.com');
+  });
+
+  it('"don\'t allow" clears only the prompt: no grant, no release, the Agent is told (#68)', async () => {
+    const ws = await refusedField();
+    const refused = ws.last('agent-request')! as any;
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    executor.release.mockClear();
+    // Another page's dismissal does nothing.
+    await ask({
+      type: 'remote-site-credential-dismiss',
+      target: { ...suggestion.target, documentId: 'other' },
+    });
+    expect((await state()).siteAccessSuggestion).toEqual(suggestion);
+    const dismissed = await ask({
+      type: 'remote-site-credential-dismiss',
+      target: suggestion.target,
+    });
+    expect(dismissed.ok).toBe(true);
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+    expect(executor.release).not.toHaveBeenCalled();
+    expect((await state()).loopActive).toBe(true);
+    const access = (await state()).siteAccess as any;
+    expect(access.credentials).toHaveLength(0);
+    expect(access.grants).toHaveLength(0);
+    await respond(
+      ws,
+      refused,
+      { kind: 'actions', actions: [{ method: 'find', params: { selector: 'input' } }] },
+      2,
+    );
+    const next = ws.last('agent-request')! as any;
+    expect(next.execution.results).toEqual([
+      expect.objectContaining({
+        method: 'owner-permission',
+        status: 'declined',
+        origin: 'https://example.com',
+      }),
+      { ran: 'find' },
+    ]);
   });
 
   it('settings page adds a 30-day credential entry for an exact origin only (#68)', async () => {

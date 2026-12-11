@@ -121,8 +121,20 @@ it('does not send the flag when unchecked or for other access modes', async () =
 });
 
 const credentialRow = () => container.querySelector('.current-site-access-credential');
+const requestCard = () => container.querySelector('.current-site-credential-request');
+const renderWith = (state: object, back = vi.fn()) =>
+  act(async () => {
+    root.render(
+      <CurrentSiteAccess
+        state={{ ...initialRemoteState, configured: true, ...state }}
+        pending={false}
+        onSave={save}
+        onReturnToTask={back}
+      />,
+    );
+  });
 
-it('shows the separate credential row with remaining time and revokes it', async () => {
+it('shows the collapsed credential status line with remaining time and revokes it', async () => {
   site = { target, mode: 'interactive', durationMinutes: 1440, expiresAt: Date.now() + 1000 };
   const now = Date.now();
   const credential = {
@@ -132,31 +144,21 @@ it('shows the separate credential row with remaining time and revokes it', async
     expiresAt: now + 3 * 86400_000 + 60_000,
   };
   const render = (credentials: unknown[]) =>
-    act(async () => {
-      root.render(
-        <CurrentSiteAccess
-          state={{
-            ...initialRemoteState,
-            configured: true,
-            siteAccess: { grants: [], audit: [], defaults: [], credentials: credentials as never },
-          }}
-          pending={false}
-          onSave={save}
-          onReturnToTask={vi.fn()}
-        />,
-      );
+    renderWith({
+      siteAccess: { grants: [], audit: [], defaults: [], credentials: credentials as never },
     });
+  // No suggestion and no credential: no credential row at all (no "off" row).
   await render([]);
-  expect(credentialRow()!.textContent).toContain('credentialEntryOff');
-  expect(credentialRow()!.textContent).toContain('currentSiteAllowSensitive1Day');
+  expect(credentialRow()).toBeNull();
+  expect(requestCard()).toBeNull();
   // An entry for another origin (other scheme) does not count.
   await render([{ ...credential, origin: 'http://accounts.example' }]);
-  expect(credentialRow()!.textContent).toContain('credentialEntryOff');
+  expect(credentialRow()).toBeNull();
   await render([credential]);
-  expect(credentialRow()!.textContent).toContain('credentialEntryOn');
-  expect(credentialRow()!.textContent).toContain('credentialEntryDays');
-  expect(credentialRow()!.textContent).not.toContain('currentSiteAllowSensitive1Day');
-  // The site-rule row is unchanged.
+  expect(credentialRow()!.textContent).toContain('credentialStatusOn');
+  expect(credentialRow()!.textContent).toContain('accessRemainingDays {"count":3}');
+  expect(requestCard()).toBeNull();
+  // The site-rule line is unchanged.
   expect(container.querySelector('.current-site-access-summary [role=status]')!.textContent).toBe(
     'siteAccessInteractive',
   );
@@ -170,47 +172,107 @@ it('shows the separate credential row with remaining time and revokes it', async
   });
 });
 
-it('offers a quick password/key/OTP grant after a refused field, only on the owner click', async () => {
+it('shows a long-term credential as such, without a remaining time', async () => {
+  site = { target, mode: 'interactive' };
+  await renderWith({
+    siteAccess: {
+      grants: [],
+      audit: [],
+      defaults: [],
+      credentials: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          origin: target.origin,
+          createdAt: Date.now() - 1000,
+          expiresAt: null,
+        },
+      ],
+    },
+  });
+  // A default-rule site normally shows nothing; a live credential shows the line.
+  expect(credentialRow()!.textContent).toContain('credentialStatusOn');
+  expect(credentialRow()!.textContent).toContain('credentialLongTerm');
+  expect(credentialRow()!.textContent).not.toContain('accessRemaining');
+});
+
+it('shows the compact request card after a refused field; only the owner click grants', async () => {
   // Default rule (no saved grant) with actions allowed: normally hidden.
   site = { target, mode: 'interactive' };
   const back = vi.fn();
-  const render = (suggestion?: unknown) =>
-    act(async () => {
-      root.render(
-        <CurrentSiteAccess
-          state={{
-            ...initialRemoteState,
-            configured: true,
-            ...(suggestion ? { siteAccessSuggestion: suggestion as never } : {}),
-          }}
-          pending={false}
-          onSave={save}
-          onReturnToTask={back}
-        />,
-      );
-    });
-  await render();
+  await renderWith({}, back);
   expect(container.querySelector('.current-site-access')).toBeNull();
-  await render({ target, mode: 'interactive', sensitive: true });
-  expect(container.textContent).toContain('currentSiteNeedsSensitive');
+  await renderWith(
+    { siteAccessSuggestion: { target, mode: 'interactive', sensitive: true } },
+    back,
+  );
+  const card = requestCard()!;
+  expect(card.querySelector('p')!.textContent).toBe(
+    'credentialRequest {"origin":"https://accounts.example"}',
+  );
+  expect(card.textContent).toContain('credentialRequestHint');
   expect(container.querySelector('select')).toBeNull();
-  const buttons = [
-    ...container.querySelectorAll<HTMLButtonElement>('.current-site-access-quick button'),
-  ];
+  expect(credentialRow()).toBeNull();
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>('button')];
   expect(buttons.map((button) => button.textContent)).toEqual([
-    'currentSiteAllowSensitive1Day',
-    'currentSiteAllowSensitive7Days',
+    'credentialAllow1Day',
+    'credentialAllow7Days',
+    'credentialAllowLongTerm',
+    'credentialDeny',
   ]);
+  expect(buttons[0]!.className).toContain('btn-primary');
   expect(save).not.toHaveBeenCalled();
   await act(async () => buttons[1]!.click());
   // A separate permission: the site rule is not changed.
-  expect(save).toHaveBeenCalledExactlyOnceWith({
+  expect(save).toHaveBeenLastCalledWith({
     type: 'remote-site-credential-grant',
     target,
     origin: target.origin,
     durationMinutes: 10080,
   });
+  await act(async () => buttons[2]!.click());
+  expect(save).toHaveBeenLastCalledWith({
+    type: 'remote-site-credential-grant',
+    target,
+    origin: target.origin,
+    durationMinutes: null,
+  });
   expect(back).toHaveBeenCalled();
+});
+
+it('"Don\'t allow" only dismisses the prompt: no grant, no return to the task', async () => {
+  site = { target, mode: 'interactive' };
+  const back = vi.fn();
+  await renderWith(
+    { siteAccessSuggestion: { target, mode: 'interactive', sensitive: true } },
+    back,
+  );
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('.current-site-credential-deny')!.click(),
+  );
+  expect(save).toHaveBeenCalledExactlyOnceWith({ type: 'remote-site-credential-dismiss', target });
+  expect(back).not.toHaveBeenCalled();
+});
+
+it('collapses the card into the status line once a credential exists', async () => {
+  site = { target, mode: 'interactive' };
+  await renderWith({
+    siteAccessSuggestion: { target, mode: 'interactive', sensitive: true },
+    siteAccess: {
+      grants: [],
+      audit: [],
+      defaults: [],
+      credentials: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          origin: target.origin,
+          createdAt: Date.now() - 1000,
+          expiresAt: Date.now() + 86400_000,
+        },
+      ],
+    },
+  });
+  expect(requestCard()).toBeNull();
+  expect(credentialRow()!.textContent).toContain('accessRemainingDays {"count":1}');
 });
 
 it('names and targets the refused frame origin for an embedded login frame', async () => {
@@ -221,18 +283,32 @@ it('names and targets the refused frame origin for an embedded login frame', asy
     sensitive: true,
     credentialOrigin: 'https://login.widget.example',
   });
-  expect(credentialRow()!.textContent).toContain('currentSiteNeedsSensitive');
-  const hint = container.querySelector('.current-site-access-credential p:last-child')!;
-  expect(hint.textContent).toBe('credentialEntryHint {"origin":"https://login.widget.example"}');
-  await act(async () =>
-    credentialRow()!.querySelector<HTMLButtonElement>('.current-site-access-quick button')!.click(),
+  expect(requestCard()!.textContent).toContain(
+    'credentialRequest {"origin":"https://login.widget.example"}',
   );
+  await act(async () => requestCard()!.querySelector<HTMLButtonElement>('button')!.click());
   expect(save).toHaveBeenCalledExactlyOnceWith({
     type: 'remote-site-credential-grant',
     target,
     origin: 'https://login.widget.example',
     durationMinutes: 1440,
   });
+});
+
+it('shows the site status, remaining time and a single change button on line 1', async () => {
+  site = { target, mode: 'read-only', durationMinutes: 1440, expiresAt: Date.now() + 2 * 3600_000 };
+  await renderBar();
+  const line = container.querySelector('.current-site-access-summary')!;
+  expect(line.querySelector('.current-site-access-origin')!.getAttribute('title')).toBe(
+    target.origin,
+  );
+  expect(line.querySelector('.current-site-access-origin')!.textContent).toBe(target.origin);
+  expect(line.querySelector('[role=status]')!.textContent).toBe('siteAccessReadOnly');
+  expect(line.textContent).toContain('accessRemainingHours {"count":2}');
+  expect([...line.querySelectorAll('button')].map((button) => button.textContent)).toEqual([
+    'currentSiteChange',
+    '×',
+  ]);
 });
 
 it('does not offer the quick grant for another page or a blocked site', async () => {
@@ -251,7 +327,7 @@ it('does not offer the quick grant for another page or a blocked site', async ()
       />,
     );
   });
-  expect(container.textContent).not.toContain('currentSiteAllowSensitive1Day');
+  expect(container.textContent).not.toContain('credentialAllow1Day');
   site = { target, mode: 'interactive' };
   await act(async () => {
     root.render(
@@ -271,7 +347,7 @@ it('does not offer the quick grant for another page or a blocked site', async ()
       />,
     );
   });
-  expect(container.textContent).not.toContain('currentSiteAllowSensitive1Day');
+  expect(container.textContent).not.toContain('credentialAllow1Day');
 });
 
 const renderBar = (suggestion?: unknown) =>
@@ -313,7 +389,7 @@ it('still shows prompts a task needs while the bar is hidden', async () => {
   stored = { currentSiteBarHidden: true };
   site = { target, mode: 'interactive' };
   await renderBar({ target, mode: 'interactive', sensitive: true });
-  expect(container.textContent).toContain('currentSiteAllowSensitive1Day');
+  expect(container.textContent).toContain('credentialAllow1Day');
   await act(async () => root.unmount());
   root = createRoot(container);
   site = { target, mode: 'read-only', durationMinutes: 1440, expiresAt: Date.now() + 1000 };

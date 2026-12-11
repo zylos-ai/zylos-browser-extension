@@ -95,7 +95,7 @@ describe('owner password site gate', () => {
     expect(p.siteAccessState().grants[0]).not.toHaveProperty('allowOtp');
   });
 
-  it('accepts only exact origins and expiring durations up to 30 days', async () => {
+  it('accepts only exact origins and durations up to 30 days or long-term', async () => {
     const p = await policy();
     for (const origin of [
       'https://accounts.example/login',
@@ -104,7 +104,7 @@ describe('owner password site gate', () => {
       'ftp://accounts.example',
     ])
       await expect(p.grantSiteCredential(origin, 60)).rejects.toThrow('SITE_PATTERN_INVALID');
-    for (const minutes of [null, 0, 4, 30 * 24 * 60 + 1, 1.5])
+    for (const minutes of [undefined, 0, 4, 30 * 24 * 60 + 1, 1.5, Infinity])
       await expect(
         p.grantSiteCredential('https://accounts.example', minutes as number),
       ).rejects.toThrow();
@@ -146,6 +146,47 @@ describe('owner password site gate', () => {
     await p.updateDefaultSiteRule('billing', true, 'denied');
     expect(p.sitePasswordAllowed('https://shop.test/billing')).toBe(false);
     expect(p.sitePasswordAllowed('https://shop.test/home')).toBe(true);
+  });
+
+  it('keeps a long-term permission across time and restart until revoked', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    const url = 'https://login.example.com/';
+    let p = await policy();
+    await p.grantSiteCredential('https://login.example.com', null);
+    expect(p.siteAccessState().credentials).toEqual([
+      expect.objectContaining({ origin: 'https://login.example.com', expiresAt: null }),
+    ]);
+    expect(p.siteCredentialAccess(url)).toMatchObject({ expiresAt: null });
+    expect(p.siteAccessState().audit.at(-1)).toMatchObject({
+      action: 'grant-credential-long-term',
+      allowed: true,
+    });
+    // Far beyond any expiring permission, and after a reload.
+    vi.advanceTimersByTime(400 * 24 * 60 * 60_000);
+    vi.resetModules();
+    p = await policy();
+    expect(p.sitePasswordAllowed(url)).toBe(true);
+    expect(p.siteOtpAllowed(url)).toBe(true);
+    expect(p.passwordEntrySites()).toEqual(['https://login.example.com']);
+    expect(p.otpEntrySites()).toEqual(['https://login.example.com']);
+    // Still exact origin only, and only while the site allows actions.
+    expect(p.sitePasswordAllowed('https://other.example.com/')).toBe(false);
+    await p.grantSiteAccess('https://login.example.com', 'read-only', 60);
+    expect(p.sitePasswordAllowed(url)).toBe(false);
+    expect(p.passwordEntrySites()).toEqual([]);
+    await p.grantSiteAccess('https://login.example.com', 'interactive', 60);
+    expect(p.sitePasswordAllowed(url)).toBe(true);
+    // Replacing it with an expiring one replaces, never duplicates.
+    await p.grantSiteCredential('https://login.example.com', 60);
+    expect(p.siteAccessState().credentials).toHaveLength(1);
+    await p.grantSiteCredential('https://login.example.com', null);
+    await p.revokeSiteCredential(p.siteAccessState().credentials![0]!.id);
+    expect(p.sitePasswordAllowed(url)).toBe(false);
+    vi.resetModules();
+    p = await policy();
+    expect(p.sitePasswordAllowed(url)).toBe(false);
+    expect(p.siteAccessState().credentials).toEqual([]);
   });
 
   it('survives restart, then stops on revoke, expiry or reset', async () => {
@@ -195,6 +236,12 @@ describe('owner password site gate', () => {
         credentials: [
           valid,
           { ...valid, id: crypto.randomUUID(), origin: 'https://forever.example', expiresAt: null },
+          {
+            ...valid,
+            id: crypto.randomUUID(),
+            origin: 'https://never.example',
+            expiresAt: undefined,
+          },
           { ...valid, id: crypto.randomUUID(), origin: '*.wild.example' },
           {
             ...valid,
@@ -221,9 +268,14 @@ describe('owner password site gate', () => {
     };
     const p = await policy();
     expect(p.siteAccessState().recoveryRequired).toBeUndefined();
-    expect(p.siteAccessState().credentials).toEqual([valid]);
+    // Long-term (null) entries are valid since the owner decision; missing expiry is not.
+    expect(p.siteAccessState().credentials).toEqual([
+      valid,
+      expect.objectContaining({ origin: 'https://forever.example', expiresAt: null }),
+    ]);
     expect(p.sitePasswordAllowed('https://ok.example/')).toBe(true);
-    for (const origin of ['forever', 'long', 'path', 'future', 'extra'])
+    expect(p.sitePasswordAllowed('https://forever.example/')).toBe(true);
+    for (const origin of ['never', 'long', 'path', 'future', 'extra'])
       expect(p.sitePasswordAllowed(`https://${origin}.example/`)).toBe(false);
     vi.resetModules();
     saved = { siteAccess: { binding: 'recipient-a', audit: [], grants: [] } };

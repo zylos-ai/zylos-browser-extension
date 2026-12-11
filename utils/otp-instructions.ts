@@ -43,3 +43,24 @@ export function withSensitiveInputRule(
     sensitiveInputRule(otpSites, passwordSites),
   );
 }
+
+/**
+ * The owner's answer to the sidebar credential-entry prompt (#68), as an extra
+ * entry at the start of the next `execution.results`. Only the extension adds
+ * it; the Agent learns the decision without any change to the Relay protocol.
+ */
+export function credentialNote(
+  status: 'requested' | 'allowed' | 'declined',
+  origin: string,
+  durationMinutes?: number | null,
+) {
+  const note =
+    status === 'requested'
+      ? `The extension refused this sensitive field and asked the owner in the sidebar whether you may fill passwords, keys and codes on ${origin}. If you return blocked, tell the owner they can allow it there and then ask you to continue, or type the value themselves.`
+      : status === 'allowed'
+        ? `The owner allowed password, key and code entry on ${origin}${
+            durationMinutes === null ? ' until revoked' : ''
+          }. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
+        : `The owner declined password, key and code entry on ${origin}. Do not retry it; ask the owner to type the value themselves and return blocked if you cannot continue without it.`;
+  return { method: 'owner-permission', permission: 'credential-entry', status, origin, note };
+}

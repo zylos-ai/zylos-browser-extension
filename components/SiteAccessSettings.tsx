@@ -39,7 +39,7 @@ export function SiteAccessSettings({
   const [credentialOrigin, setCredentialOrigin] = useState('');
   const [credentialDays, setCredentialDays] = useState('1');
   const grants = state.siteAccess?.grants ?? [];
-  // Credential entry (password/key/OTP, #68) is a separate, expiring permission.
+  // Credential entry (password/key/OTP, #68) is a separate permission, expiring or long-term.
   const credentials = state.siteAccess?.credentials ?? [];
   const audit = state.siteAccess?.audit ?? [];
   const defaults = state.siteAccess?.defaults ?? [];
@@ -254,7 +254,8 @@ export function SiteAccessSettings({
             onChange?.({
               type: 'remote-site-credential-add',
               origin: credentialOrigin.trim(),
-              durationMinutes: Number(credentialDays) * 24 * 60,
+              durationMinutes:
+                credentialDays === 'permanent' ? null : Number(credentialDays) * 24 * 60,
             });
             setCredentialOrigin('');
           }}
@@ -286,6 +287,7 @@ export function SiteAccessSettings({
               <option value="1">{t('siteAccess1Day')}</option>
               <option value="7">{t('siteAccess7Days')}</option>
               <option value="30">{t('siteAccess30Days')}</option>
+              <option value="permanent">{t('currentSiteLongTerm')}</option>
             </select>
           </label>
           <button
@@ -305,10 +307,16 @@ export function SiteAccessSettings({
                 <p className="settings-hint">
                   {t('siteAccessExactOrigin')}
                   {' · '}
-                  {entry.expiresAt <= now ? t('siteAccessExpired') : t('siteAccessExpires')}{' '}
-                  <time dateTime={new Date(entry.expiresAt).toISOString()}>
-                    {time(entry.expiresAt)}
-                  </time>
+                  {entry.expiresAt === null ? (
+                    t('siteCredentialNoExpiry')
+                  ) : (
+                    <>
+                      {entry.expiresAt <= now ? t('siteAccessExpired') : t('siteAccessExpires')}{' '}
+                      <time dateTime={new Date(entry.expiresAt).toISOString()}>
+                        {time(entry.expiresAt)}
+                      </time>
+                    </>
+                  )}
                 </p>
               </div>
               <button

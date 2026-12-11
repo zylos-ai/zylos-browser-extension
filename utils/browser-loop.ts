@@ -221,6 +221,8 @@ type Turn = {
   sentMode?: BrowserMode;
   // Live owner OTP/password site rules last described to the Agent (#54, #68).
   sentOtpSites?: string;
+  /** Extension facts for the Agent, sent with the next execution results. */
+  agentNotes?: unknown[];
   research: ResearchLedger;
   last?: RoundResult;
   inputId: string;
@@ -364,6 +366,18 @@ export class BrowserLoop {
   }
   get taskId() {
     return this.turn?.id;
+  }
+  /**
+   * Queue an extension-side fact for the Agent of this task (e.g. the owner's
+   * answer to a sidebar credential prompt, #68). It is prepended to
+   * `execution.results` of the next request the Agent already receives; nothing
+   * is sent on its own, and an ended or other task ignores it.
+   */
+  noteForAgent(taskId: string | undefined, note: Record<string, unknown>) {
+    const turn = this.turn;
+    if (!turn || turn.ending || !taskId || turn.id !== taskId) return false;
+    turn.agentNotes = [...(turn.agentNotes ?? []), note].slice(-5);
+    return true;
   }
   get pendingId() {
     return this.turn?.pending;
@@ -607,6 +621,8 @@ export class BrowserLoop {
       }, this.firstResponseTimeoutMs);
     }
     const { removalReceipt, ...recoveryDescriptor } = turn.recovery ?? {};
+    const agentNotes = last ? (turn.agentNotes ?? []) : [];
+    if (last) turn.agentNotes = undefined;
     const otpSites = otpEntrySites();
     const passwordSites = passwordEntrySites();
     const otpKey = otpSites.join('\n') + '\0' + passwordSites.join('\n');
@@ -649,6 +665,7 @@ export class BrowserLoop {
             observation: last.observation,
             results: removalReceipt
               ? [
+                  ...agentNotes,
                   ...last.results,
                   {
                     method: 'recover-control',
@@ -657,7 +674,7 @@ export class BrowserLoop {
                     replayed: false,
                   },
                 ]
-              : last.results,
+              : [...agentNotes, ...last.results],
             failed: last.failed,
           }
         : {}),
