@@ -1287,34 +1287,25 @@ try {
         assert.equal(proof.result.value, 0);
       }
       if (mode === 'read-only') {
+        // Text and keys go to the focus chain only (#35, OPENM-1471): an unfocused
+        // read-only child does not block typing into the allowed parent, and the
+        // child receives nothing.
         const found = await action('find', { selector: '#parent-input' });
         const fill = await action('fill', {
           ref: found.observation.page.matches[0].ref,
-          text: 'must not enter any frame',
+          text: 'parent only',
         });
-        assert.ok(
-          fill.results.some((result) => result.error?.code === 'SITE_READ_ONLY'),
-          JSON.stringify(fill),
-        );
-        assert.ok(
-          fill.results
-            .find((result) => result.error?.code === 'SITE_READ_ONLY')
-            .error.message.includes(childOrigin),
-        );
+        assert.equal(fill.failed, false, JSON.stringify(fill));
         const key = await action('keypress', { key: 'a' });
-        assert.ok(
-          key.results.some((result) => result.error?.code === 'SITE_READ_ONLY'),
-          JSON.stringify(key),
-        );
-        assert.ok(
-          key.results
-            .find((result) => result.error?.code === 'SITE_READ_ONLY')
-            .error.message.includes(childOrigin),
-        );
+        assert.equal(key.failed, false, JSON.stringify(key));
         const proof = await workerEval(
           `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'document.querySelector("#parent-input").value',returnByValue:true})`,
         );
-        assert.equal(proof.result.value, '');
+        assert.equal(proof.result.value, 'parent onlya');
+        const child = await workerEval(
+          `chrome.debugger.sendCommand({tabId:${tab.id}},'Runtime.evaluate',{expression:'window.childClicks',returnByValue:true})`,
+        );
+        assert.equal(child.result.value, 0);
       }
       assert.ok(
         (await cdp('Target.getTargets')).targetInfos.some(
