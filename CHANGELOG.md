@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-12-11
+
 ### Added
 
 - Let the owner allow the Agent to fill passwords, keys and one-time codes
