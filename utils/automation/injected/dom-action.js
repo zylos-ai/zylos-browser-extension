@@ -195,7 +195,7 @@ function domAction(action, option, policy) {
     if (!active()) throw new Error('Could not focus element');
     return null;
   }
-  if (['prepare-input', 'commit-input', 'read-input-state'].includes(action)) {
+  if (['prepare-input', 'commit-input', 'read-input-state', 'write-sensitive'].includes(action)) {
     const assertEditable = () => {
       if (!this.isConnected) throw new Error('Element is detached');
       const blocked = writeError(classifySensitiveField(this));
@@ -240,6 +240,30 @@ function domAction(action, option, policy) {
       };
     };
     if (action === 'read-input-state') return inputState();
+    if (action === 'write-sensitive') {
+      // Owner-allowed password/OTP (#54, #68): write into this exact field, never
+      // through page focus, which another frame could take before native input lands.
+      const field = classifySensitiveField(this);
+      if (!(field.password || field.otp) || this.isContentEditable)
+        throw new Error('Element is not an allowed sensitive field');
+      const text = String(option?.text ?? '');
+      const proto =
+        this instanceof view.HTMLTextAreaElement
+          ? view.HTMLTextAreaElement.prototype
+          : view.HTMLInputElement.prototype;
+      const setValue = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      if (option?.replace) setValue.call(this, text);
+      else {
+        const start = this.selectionStart ?? this.value.length;
+        const end = this.selectionEnd ?? start;
+        setValue.call(this, this.value.slice(0, start) + text + this.value.slice(end));
+      }
+      this.dispatchEvent(
+        new view.InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }),
+      );
+      this.dispatchEvent(new view.Event('change', { bubbles: true }));
+      return { written: true };
+    }
     if (action === 'prepare-input') {
       this.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
       this.focus({ preventScroll: true });

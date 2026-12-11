@@ -35,13 +35,10 @@ export function SiteAccessSettings({
   const [matchType, setMatchType] = useState<'origin' | 'domain' | 'domain-regex'>('origin');
   const [mode, setMode] = useState<'denied' | 'read-only' | 'interactive'>('read-only');
   const [duration, setDuration] = useState('1');
-  const [allowSensitive, setAllowSensitive] = useState(false);
-  // Owner-only password/key/OTP delegation (#54, #68): new grants only on
-  // expiring interactive rules of any match type. Stored legacy flags stay valid.
-  const sensitiveAvailable = mode === 'interactive';
-  const sensitiveSelected = sensitiveAvailable && allowSensitive;
   const [now, setNow] = useState(Date.now);
   const grants = state.siteAccess?.grants ?? [];
+  // Credential entry (password/key/OTP, #68) is a separate, expiring permission.
+  const credentials = state.siteAccess?.credentials ?? [];
   const audit = state.siteAccess?.audit ?? [];
   const defaults = state.siteAccess?.defaults ?? [];
   useEffect(() => {
@@ -96,7 +93,6 @@ export function SiteAccessSettings({
                 matchType,
                 mode,
                 durationMinutes: duration === 'permanent' ? null : Number(duration) * 24 * 60,
-                ...(sensitiveSelected ? { allowOtp: true, allowPassword: true } : {}),
               });
             }}
           >
@@ -174,9 +170,7 @@ export function SiteAccessSettings({
                   <option value="1">{t('siteAccess1Day')}</option>
                   <option value="7">{t('siteAccess7Days')}</option>
                   <option value="30">{t('siteAccess30Days')}</option>
-                  {!sensitiveSelected && (
-                    <option value="permanent">{t('siteAccessPermanent')}</option>
-                  )}
+                  <option value="permanent">{t('siteAccessPermanent')}</option>
                 </select>
               </label>
             </div>
@@ -189,27 +183,6 @@ export function SiteAccessSettings({
                     : 'siteAccessInteractiveHint',
               )}
             </p>
-            {sensitiveAvailable && (
-              <div className="site-access-otp">
-                <label className="site-access-default-toggle" htmlFor="site-access-allow-sensitive">
-                  <input
-                    id="site-access-allow-sensitive"
-                    type="checkbox"
-                    checked={allowSensitive}
-                    disabled={disabled}
-                    aria-describedby="site-access-sensitive-hint"
-                    onChange={(event) => {
-                      setAllowSensitive(event.target.checked);
-                      if (event.target.checked && duration === 'permanent') setDuration('30');
-                    }}
-                  />
-                  <span>{t('siteAccessAllowSensitive')}</span>
-                </label>
-                <p id="site-access-sensitive-hint" className="settings-hint">
-                  {t('siteAccessAllowSensitiveHint')}
-                </p>
-              </div>
-            )}
             <button
               className="btn btn-primary save-button"
               type="submit"
@@ -234,18 +207,10 @@ export function SiteAccessSettings({
                   {t(matchKey(grant.matchType ?? 'origin'))}
                   {' · '}
                   {t(modeKey(grant.mode))}
-                  {(grant.allowOtp || grant.allowPassword) && (
+                  {grant.allowOtp && (
                     <>
                       {' · '}
-                      <span className="site-access-otp-tag">
-                        {t(
-                          grant.allowOtp && grant.allowPassword
-                            ? 'siteAccessSensitiveAllowed'
-                            : grant.allowOtp
-                              ? 'siteAccessOtpAllowed'
-                              : 'siteAccessPasswordAllowed',
-                        )}
-                      </span>
+                      <span className="site-access-otp-tag">{t('siteAccessOtpAllowed')}</span>
                     </>
                   )}
                   {' · '}
@@ -267,6 +232,39 @@ export function SiteAccessSettings({
                 disabled={disabled}
                 aria-label={t('siteAccessRevokeOrigin', { origin: grant.origin })}
                 onClick={() => onChange?.({ type: 'remote-site-access-revoke', id: grant.id })}
+              >
+                {t('siteAccessRevoke')}
+              </button>
+            </div>
+          ))}
+        </div>
+      </details>
+      <details className="site-access-list site-access-credentials">
+        <summary>
+          {t('siteCredentials')} <span className="site-access-count">({credentials.length})</span>
+        </summary>
+        <p className="settings-hint">{t('siteCredentialsHint')}</p>
+        <div className="site-access-grants-body">
+          {!credentials.length && <p className="settings-hint">{t('siteCredentialsEmpty')}</p>}
+          {credentials.map((entry) => (
+            <div key={entry.id} className="site-access-grant settings-row">
+              <div className="settings-copy">
+                <div className="site-access-origin">{entry.origin}</div>
+                <p className="settings-hint">
+                  {t('siteAccessExactOrigin')}
+                  {' · '}
+                  {entry.expiresAt <= now ? t('siteAccessExpired') : t('siteAccessExpires')}{' '}
+                  <time dateTime={new Date(entry.expiresAt).toISOString()}>
+                    {time(entry.expiresAt)}
+                  </time>
+                </p>
+              </div>
+              <button
+                className="btn btn-ghost site-access-revoke"
+                type="button"
+                disabled={disabled}
+                aria-label={t('siteCredentialRevokeOrigin', { origin: entry.origin })}
+                onClick={() => onChange?.({ type: 'remote-site-credential-revoke', id: entry.id })}
               >
                 {t('siteAccessRevoke')}
               </button>

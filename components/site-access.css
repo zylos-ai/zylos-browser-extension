@@ -284,3 +284,14 @@
 .current-site-access-expiry {
   margin-bottom: 4px;
 }
+
+.current-site-access-credential {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--color-base-300);
+}
+
+.current-site-access-credential .current-site-access-summary > span:first-child {
+  flex: 1;
+  min-width: 0;
+}

@@ -74,18 +74,21 @@ import {
   type CurrentSiteTarget,
 } from '../../utils/current-site-access';
 import { otpSecrets, passwordSecrets } from '../../utils/otp-secrets';
+import { pageUrl } from '../../utils/site-rules';
 import {
   initializeSiteAccess,
   siteAccessState,
   siteAccessMode,
   siteAccessSetting,
-  siteSensitiveAccess,
+  siteLegacyOtpAccess,
   siteAccessRevision,
   siteOtpAllowed,
   sitePasswordAllowed,
   SiteAccessDenied,
   grantSiteAccess,
   revokeSiteAccess,
+  grantSiteCredential,
+  revokeSiteCredential,
   clearSiteAccess,
   updateDefaultSiteRule,
 } from '../../utils/site-access';
@@ -953,23 +956,32 @@ export function startRemoteBackground() {
               connection === siteConnection()
             ) {
               // A refused password/key/OTP field on the task page (#68): offer the
-              // owner a quick grant in the sidebar. Only the owner's click grants it.
+              // owner a quick credential-entry grant in the sidebar for the exact
+              // origin of the refusing frame. Only the owner's click grants it.
               const page =
                 checkedPage ?? (await currentSiteDocument(bound.windowId).catch(() => null));
+              const frameUrl = (error as { frameUrl?: unknown }).frameUrl;
+              const frameOrigin = (typeof frameUrl === 'string' && pageUrl(frameUrl)?.origin) || '';
+              const fieldUrl = frameOrigin ? (frameUrl as string) : page?.url;
               if (
                 page &&
+                fieldUrl &&
                 bound.id === page.tabId &&
                 bound.url === page.url &&
                 taskId === loop.taskId &&
                 connection === siteConnection() &&
                 siteAccessMode(page.url) !== 'denied' &&
-                !(siteOtpAllowed(page.url) && sitePasswordAllowed(page.url))
+                siteAccessMode(fieldUrl) !== 'denied' &&
+                !(siteOtpAllowed(fieldUrl) && sitePasswordAllowed(fieldUrl))
               ) {
                 const { url: _url, ...target } = page;
                 state.siteAccessSuggestion = {
                   target: { ...target, connection },
                   mode: 'interactive',
                   sensitive: true,
+                  ...(frameOrigin && frameOrigin !== target.origin
+                    ? { credentialOrigin: frameOrigin }
+                    : {}),
                 };
               }
             }
@@ -2186,13 +2198,12 @@ export function startRemoteBackground() {
     m: {
       mode: keyof typeof siteModeRank;
       durationMinutes?: number | null;
-      allowSensitive?: boolean;
     },
   ): boolean {
     const current = siteAccessSetting(url);
     if (siteModeRank[m.mode] < siteModeRank[current.mode]) return false;
-    const sensitive = siteSensitiveAccess(url);
-    if ((sensitive.otp || sensitive.password) && m.allowSensitive !== true) return false;
+    // A replaced rule loses its legacy one-time-code flag (#54).
+    if (siteLegacyOtpAccess(url)) return false;
     // Without a grant the page follows a default rule, and an expiring grant
     // falls back to that same rule. Only a replaced grant can be cut short.
     if (current.mode === 'denied' || !('expiresAt' in current)) return true;
@@ -2238,9 +2249,8 @@ export function startRemoteBackground() {
         case 'remote-current-site-grant': {
           const check = () => assertCurrentSite(m.target);
           await check();
-          // Widening the current site (e.g. the owner allowing a password fill the
-          // Agent just asked for) keeps the running task so the Agent can retry.
-          // Anything that narrows access still stops it first.
+          // Widening the current site keeps the running task so the Agent can
+          // retry. Anything that narrows access still stops it first.
           // Check both the open page and the origin root the grant replaces.
           const page = await currentSiteDocument(m.target.windowId);
           const widens = !!page && widensSiteAt(page.url, m) && widensSiteAt(m.target.origin, m);
@@ -2253,9 +2263,7 @@ export function startRemoteBackground() {
             m.mode,
             m.mode === 'denied' ? null : m.durationMinutes,
             'origin',
-            m.allowSensitive === true,
             check,
-            m.allowSensitive === true,
           );
           state.siteAccessSuggestion = undefined;
           clearPageContexts();
@@ -2266,21 +2274,47 @@ export function startRemoteBackground() {
           // Stop an in-flight operation before a permission is downgraded.
           idem.cancel();
           await release(true, false, 'consent_changed');
-          await grantSiteAccess(
-            m.origin,
-            m.mode,
-            m.durationMinutes,
-            m.matchType ?? 'origin',
-            m.allowOtp === true,
-            undefined,
-            m.allowPassword === true,
-          );
+          await grantSiteAccess(m.origin, m.mode, m.durationMinutes, m.matchType ?? 'origin');
           clearPageContexts();
           publish();
           return snapshot();
         case 'remote-site-access-revoke': {
           const revoked = revokeSiteAccess(m.id);
           // Persistence may reject before debugger cleanup finishes.
+          void revoked.catch(() => {});
+          idem.cancel();
+          clearPageContexts();
+          try {
+            await release(true, false, 'consent_changed');
+            await revoked;
+          } finally {
+            publish();
+          }
+          return snapshot();
+        }
+        case 'remote-site-credential-grant': {
+          const check = async () => {
+            await assertCurrentSite(m.target);
+            // Only the page itself or the frame origin refused on it may be named.
+            const suggestion = state.siteAccessSuggestion;
+            if (
+              m.origin !== m.target.origin &&
+              !(
+                suggestion?.credentialOrigin === m.origin &&
+                sameCurrentSite(suggestion.target, m.target)
+              )
+            )
+              throw new Error('ui.error.currentSiteChanged');
+          };
+          await check();
+          // Widening only: the running task continues and the Agent can retry.
+          await grantSiteCredential(m.origin, m.durationMinutes, check);
+          clearPageContexts();
+          publish();
+          return snapshot();
+        }
+        case 'remote-site-credential-revoke': {
+          const revoked = revokeSiteCredential(m.id);
           void revoked.catch(() => {});
           idem.cancel();
           clearPageContexts();
@@ -2624,6 +2658,8 @@ export function startRemoteBackground() {
       'remote-current-site-grant',
       'remote-site-access-grant',
       'remote-site-access-revoke',
+      'remote-site-credential-grant',
+      'remote-site-credential-revoke',
       'remote-site-access-reset',
       'remote-site-access-default',
       'remote-agent-start-set-enabled',

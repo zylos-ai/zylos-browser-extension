@@ -6,7 +6,10 @@ import { CurrentSiteAccess } from '../../components/CurrentSiteAccess';
 import { initialRemoteState, type RemoteRequest } from '../../utils/remote';
 
 vi.mock('../../components/LanguageProvider', () => ({
-  useI18n: () => ({ locale: 'en', t: (key: string) => key }),
+  useI18n: () => ({
+    locale: 'en',
+    t: (key: string, params?: object) => (params ? `${key} ${JSON.stringify(params)}` : key),
+  }),
 }));
 
 const target = {
@@ -96,27 +99,16 @@ const submit = () =>
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   });
 
-it('shows the delegation checkbox only for Allow actions, off by default, and sends it', async () => {
+it('keeps the site-rule editor free of the credential permission', async () => {
   await open();
-  expect(box()).toBeNull();
-  const [mode, duration] = [...container.querySelectorAll<HTMLSelectElement>('form select')];
+  const [mode] = [...container.querySelectorAll<HTMLSelectElement>('form select')];
   await select(mode!, 'interactive');
-  expect(box()!.checked).toBe(false);
-  expect(container.textContent).toContain('siteAccessAllowSensitive');
-  await select(duration!, 'permanent');
-  await act(async () => box()!.click());
-  expect([...duration!.querySelectorAll('option')].map((option) => option.value)).not.toContain(
-    'permanent',
-  );
-  expect(duration!.value).toBe('43200');
-  await submit();
-  expect(save).toHaveBeenCalledExactlyOnceWith({
-    type: 'remote-current-site-grant',
-    target,
-    mode: 'interactive',
-    durationMinutes: 43200,
-    allowSensitive: true,
-  });
+  expect(container.querySelector('form input[type=checkbox]')).toBeNull();
+  expect(
+    [...container.querySelectorAll('form select option')].map(
+      (o) => (o as HTMLOptionElement).value,
+    ),
+  ).toContain('permanent');
 });
 
 it('does not send the flag when unchecked or for other access modes', async () => {
@@ -128,30 +120,54 @@ it('does not send the flag when unchecked or for other access modes', async () =
   expect(save.mock.calls[0]![0]).toMatchObject({ mode: 'interactive' });
 });
 
-it('starts checked for a saved rule that already allows it', async () => {
-  site = { ...site, mode: 'interactive', allowSensitive: true };
-  site.durationMinutes = 1440;
-  await act(async () => {
-    root.render(
-      <CurrentSiteAccess
-        state={{ ...initialRemoteState, configured: true }}
-        pending={false}
-        onSave={save}
-        onReturnToTask={vi.fn()}
-      />,
-    );
-  });
-  await act(async () => {
-    container.querySelector<HTMLButtonElement>('.current-site-access-summary button')!.click();
-  });
-  expect(box()!.checked).toBe(true);
-  expect(container.querySelector<HTMLButtonElement>('form button[type=submit]')!.disabled).toBe(
-    true,
+const credentialRow = () => container.querySelector('.current-site-access-credential');
+
+it('shows the separate credential row with remaining time and revokes it', async () => {
+  site = { target, mode: 'interactive', durationMinutes: 1440, expiresAt: Date.now() + 1000 };
+  const now = Date.now();
+  const credential = {
+    id: '11111111-1111-4111-8111-111111111111',
+    origin: target.origin,
+    createdAt: now - 1000,
+    expiresAt: now + 3 * 86400_000 + 60_000,
+  };
+  const render = (credentials: unknown[]) =>
+    act(async () => {
+      root.render(
+        <CurrentSiteAccess
+          state={{
+            ...initialRemoteState,
+            configured: true,
+            siteAccess: { grants: [], audit: [], defaults: [], credentials: credentials as never },
+          }}
+          pending={false}
+          onSave={save}
+          onReturnToTask={vi.fn()}
+        />,
+      );
+    });
+  await render([]);
+  expect(credentialRow()!.textContent).toContain('credentialEntryOff');
+  expect(credentialRow()!.textContent).toContain('currentSiteAllowSensitive1Day');
+  // An entry for another origin (other scheme) does not count.
+  await render([{ ...credential, origin: 'http://accounts.example' }]);
+  expect(credentialRow()!.textContent).toContain('credentialEntryOff');
+  await render([credential]);
+  expect(credentialRow()!.textContent).toContain('credentialEntryOn');
+  expect(credentialRow()!.textContent).toContain('credentialEntryDays');
+  expect(credentialRow()!.textContent).not.toContain('currentSiteAllowSensitive1Day');
+  // The site-rule row is unchanged.
+  expect(container.querySelector('.current-site-access-summary [role=status]')!.textContent).toBe(
+    'siteAccessInteractive',
   );
-  await act(async () => box()!.click());
-  expect(container.querySelector<HTMLButtonElement>('form button[type=submit]')!.disabled).toBe(
-    false,
-  );
+  const revoke = [...credentialRow()!.querySelectorAll('button')].find(
+    (button) => button.textContent === 'siteAccessRevoke',
+  )!;
+  await act(async () => revoke.click());
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-revoke',
+    id: credential.id,
+  });
 });
 
 it('offers a quick password/key/OTP grant after a refused field, only on the owner click', async () => {
@@ -187,14 +203,36 @@ it('offers a quick password/key/OTP grant after a refused field, only on the own
   ]);
   expect(save).not.toHaveBeenCalled();
   await act(async () => buttons[1]!.click());
+  // A separate permission: the site rule is not changed.
   expect(save).toHaveBeenCalledExactlyOnceWith({
-    type: 'remote-current-site-grant',
+    type: 'remote-site-credential-grant',
     target,
-    mode: 'interactive',
+    origin: target.origin,
     durationMinutes: 10080,
-    allowSensitive: true,
   });
   expect(back).toHaveBeenCalled();
+});
+
+it('names and targets the refused frame origin for an embedded login frame', async () => {
+  site = { target, mode: 'interactive' };
+  await renderBar({
+    target,
+    mode: 'interactive',
+    sensitive: true,
+    credentialOrigin: 'https://login.widget.example',
+  });
+  expect(credentialRow()!.textContent).toContain('currentSiteNeedsSensitive');
+  const hint = container.querySelector('.current-site-access-credential p:last-child')!;
+  expect(hint.textContent).toBe('credentialEntryHint {"origin":"https://login.widget.example"}');
+  await act(async () =>
+    credentialRow()!.querySelector<HTMLButtonElement>('.current-site-access-quick button')!.click(),
+  );
+  expect(save).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-grant',
+    target,
+    origin: 'https://login.widget.example',
+    durationMinutes: 1440,
+  });
 });
 
 it('does not offer the quick grant for another page or a blocked site', async () => {

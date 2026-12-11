@@ -41,60 +41,74 @@ const input = (html: string) => {
   return element;
 };
 
+// Stored data from #54: rules that carry the OTP flag themselves. Still honored.
+function legacyRule(origin: string, matchType?: 'domain', minutes = 60) {
+  const now = Date.now();
+  return {
+    id: crypto.randomUUID(),
+    origin,
+    ...(matchType ? { matchType } : {}),
+    mode: 'interactive',
+    createdAt: now - 1000,
+    expiresAt: now + minutes * 60_000,
+    allowOtp: true,
+  };
+}
+async function legacyPolicy(...grants: object[]) {
+  saved = { siteAccess: { binding: 'recipient-a', audit: [], grants } };
+  vi.resetModules();
+  return policy();
+}
+
 describe('owner OTP site gate', () => {
-  it('is off by default and only an expiring interactive custom grant enables it', async () => {
+  it('is off by default and only an interactive rule plus a credential permission enables it', async () => {
     const p = await policy();
     expect(p.siteOtpAllowed('https://accounts.example/verify')).toBe(false);
     // Plain interactive access does not imply OTP entry.
     await p.grantSiteAccess('https://accounts.example', 'interactive', 60);
     expect(p.siteOtpAllowed('https://accounts.example/verify')).toBe(false);
-    await expect(
-      p.grantSiteAccess('https://accounts.example', 'interactive', null, 'origin', true),
-    ).rejects.toThrow('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
-    await expect(
-      p.grantSiteAccess('https://accounts.example', 'read-only', 60, 'origin', true),
-    ).rejects.toThrow('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
-    await p.grantSiteAccess('https://accounts.example', 'interactive', 60, 'origin', true);
+    await p.grantSiteCredential('https://accounts.example', 60);
     expect(p.siteOtpAllowed('https://accounts.example/verify')).toBe(true);
     expect(p.siteOtpAllowed('https://other.example/verify')).toBe(false);
     expect(p.siteOtpAllowed('http://accounts.example/verify')).toBe(false);
     expect(p.otpEntrySites()).toEqual(['https://accounts.example']);
     expect(p.siteAccessState().audit.at(-1)).toMatchObject({
-      action: 'grant-otp',
+      action: 'grant-credential',
       origin: 'https://accounts.example',
     });
+    // New site rules never carry the OTP flag.
+    expect(p.siteAccessState().grants[0]).not.toHaveProperty('allowOtp');
   });
 
-  it('survives restart, then stops on revoke, replacement, expiry or reset', async () => {
+  it('a legacy OTP rule survives restart, then stops on revoke, replacement, expiry or reset', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
-    let p = await policy();
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', true);
-    vi.resetModules();
-    p = await policy();
+    let p = await legacyPolicy(legacyRule('*.example.com', 'domain'));
     expect(p.siteOtpAllowed('https://login.example.com/')).toBe(true);
-    // Re-adding the same rule without the box replaces it with OTP off.
+    expect(p.otpEntrySites()).toEqual(['*.example.com']);
+    // Saving the rule again from the UI replaces it without the legacy flag.
     await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain');
     expect(p.siteOtpAllowed('https://login.example.com/')).toBe(false);
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', true);
+    p = await legacyPolicy(legacyRule('*.example.com', 'domain'));
     await p.revokeSiteAccess(p.siteAccessState().grants[0]!.id);
     expect(p.siteOtpAllowed('https://login.example.com/')).toBe(false);
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', true);
+    p = await legacyPolicy(legacyRule('*.example.com', 'domain'));
     vi.advanceTimersByTime(60 * 60_000 + 1);
     expect(p.siteOtpAllowed('https://login.example.com/')).toBe(false);
     expect(p.otpEntrySites()).toEqual([]);
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', true);
+    p = await legacyPolicy(legacyRule('*.example.com', 'domain'));
     await p.clearSiteAccess();
     expect(p.siteOtpAllowed('https://login.example.com/')).toBe(false);
   });
 
   it('a later denial for the frame wins and default rules never allow OTP', async () => {
-    const p = await policy();
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', true);
+    const p = await legacyPolicy(legacyRule('*.example.com', 'domain'));
     await p.grantSiteAccess('https://evil.example.com', 'denied', 60);
     expect(p.siteOtpAllowed('https://evil.example.com/')).toBe(false);
     await p.updateDefaultSiteRule('billing', true, 'interactive');
     expect(p.siteOtpAllowed('https://shop.test/billing')).toBe(false);
+    await p.grantSiteCredential('https://evil.example.com', 60);
+    expect(p.siteOtpAllowed('https://evil.example.com/')).toBe(false);
   });
 
   it('rejects tampered stored OTP flags on non-interactive or permanent rules', async () => {
@@ -255,7 +269,7 @@ describe('page actions fill an OTP only on owner-allowed sites', () => {
     expect(denied.field.value).toBe('');
     expect(secrets.otpSecrets()).toEqual([]);
 
-    await p.grantSiteAccess('https://accounts.example', 'interactive', 60, 'origin', true);
+    await p.grantSiteCredential('https://accounts.example', 60);
     const allowed = await setup('https://accounts.example/verify');
     await allowed.actions.run({ op: 'fill', ref: '@12345678-e1', text: '482913' });
     expect(allowed.field.value).toBe('482913');
@@ -272,7 +286,7 @@ describe('page actions fill an OTP only on owner-allowed sites', () => {
 
   it('does not extend another site rule to an OTP field in a different frame origin', async () => {
     const p = await policy();
-    await p.grantSiteAccess('https://accounts.example', 'interactive', 60, 'origin', true);
+    await p.grantSiteCredential('https://accounts.example', 60);
     const other = await setup('https://widget.example/otp');
     await expect(
       other.actions.run({ op: 'fill', ref: '@12345678-e1', text: '482913' }),
@@ -296,7 +310,7 @@ describe('Agent instruction switch', () => {
 
   it('sends the switched rule in operating mode and resends it when owner rules change', async () => {
     const p = await policy();
-    await p.grantSiteAccess('https://accounts.example', 'interactive', 60, 'origin', true);
+    await p.grantSiteCredential('https://accounts.example', 60);
     const { BrowserLoop } = await import('../../utils/browser-loop');
     const requests: any[] = [];
     const loop = new BrowserLoop({
@@ -337,7 +351,7 @@ describe('Agent instruction switch', () => {
     loop.accept(requests[1].id, step);
     await vi.waitFor(() => expect(requests).toHaveLength(3));
     expect(requests[2].execution).not.toHaveProperty('instructions');
-    await p.revokeSiteAccess(p.siteAccessState().grants[0]!.id);
+    await p.revokeSiteCredential(p.siteAccessState().credentials![0]!.id);
     loop.accept(requests[2].id, step);
     await vi.waitFor(() => expect(requests).toHaveLength(4));
     expect(requests[3].execution.instructions).toContain(

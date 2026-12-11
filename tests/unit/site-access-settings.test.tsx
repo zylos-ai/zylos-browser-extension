@@ -299,70 +299,60 @@ it('disables default-rule controls while a mutation is pending', async () => {
   );
 });
 
-it('offers one owner password/key/OTP checkbox only for expiring interactive rules', async () => {
+it('has no password/key/OTP option in the site-rule editor', async () => {
   await render();
   await setValue('#site-access-origin', 'https://accounts.example');
-  expect(container.querySelector('#site-access-allow-sensitive')).toBeNull();
   await setValue('#site-access-mode', 'interactive');
-  expect(container.querySelector('#site-access-allow-otp')).toBeNull();
-  expect(container.querySelector('#site-access-allow-password')).toBeNull();
-  const box = container.querySelector<HTMLInputElement>('#site-access-allow-sensitive')!;
-  expect(box.checked).toBe(false);
-  expect(container.textContent).toContain('siteAccessAllowSensitive');
-  expect(container.textContent).toContain('siteAccessAllowSensitiveHint');
-  await setValue('#site-access-duration', 'permanent');
-  await act(async () => box.click());
+  expect(container.querySelector('#site-access-allow-sensitive')).toBeNull();
+  expect(container.querySelector('.site-access-add input[type=checkbox]')).toBeNull();
   const durations = [...container.querySelectorAll('#site-access-duration option')].map(
     (option) => (option as HTMLOptionElement).value,
   );
-  expect(durations).toEqual(['1', '7', '30']);
-  expect(container.querySelector<HTMLSelectElement>('#site-access-duration')!.value).toBe('30');
+  expect(durations).toEqual(['1', '7', '30', 'permanent']);
   await submit();
   expect(change).toHaveBeenCalledExactlyOnceWith({
     type: 'remote-site-access-grant',
     origin: 'https://accounts.example',
     matchType: 'origin',
     mode: 'interactive',
-    durationMinutes: 43200,
-    allowOtp: true,
-    allowPassword: true,
+    durationMinutes: 1440,
   });
-  change.mockClear();
-  // Domain and pattern rules offer the same checkbox.
-  for (const matchType of ['domain', 'domain-regex']) {
-    await setValue('#site-access-match-type', matchType);
-    expect(container.querySelector('#site-access-allow-sensitive')).not.toBeNull();
-    await setValue('#site-access-origin', '*.accounts.example');
-    await submit();
-    expect(change.mock.calls.at(-1)![0]).toMatchObject({
-      matchType,
-      allowOtp: true,
-      allowPassword: true,
-    });
-  }
-  change.mockClear();
-  await setValue('#site-access-mode', 'read-only');
-  expect(container.querySelector('#site-access-allow-sensitive')).toBeNull();
-  await submit();
-  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowOtp');
-  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowPassword');
 });
 
-it('shows a combined badge for new rules and keeps legacy single-flag badges', async () => {
-  const base = {
-    mode: 'interactive' as const,
-    createdAt: Date.now(),
-    expiresAt: Date.now() + 86400_000,
-  };
+it('keeps the legacy OTP badge and lists credential sites with expiry and revoke', async () => {
+  const now = Date.now();
   state.siteAccess!.grants = [
-    { ...base, id: 'both', origin: 'https://both.example', allowOtp: true, allowPassword: true },
-    { ...base, id: 'otp', origin: '*.otp.example', matchType: 'domain', allowOtp: true },
-    { ...base, id: 'pw', origin: 'https://pw.example', allowPassword: true },
+    {
+      mode: 'interactive',
+      createdAt: now,
+      expiresAt: now + 86400_000,
+      id: 'otp',
+      origin: '*.otp.example',
+      matchType: 'domain',
+      allowOtp: true,
+    },
+  ];
+  state.siteAccess!.credentials = [
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      origin: 'https://pw.example',
+      createdAt: now,
+      expiresAt: now + 7 * 86400_000,
+    },
   ];
   await render();
-  const rows = [...container.querySelectorAll('.site-access-grant')].map((row) => row.textContent);
-  expect(rows[0]).toContain('siteAccessSensitiveAllowed');
-  expect(rows[1]).toContain('siteAccessOtpAllowed');
-  expect(rows[1]).not.toContain('siteAccessSensitiveAllowed');
-  expect(rows[2]).toContain('siteAccessPasswordAllowed');
+  const rule = container.querySelector('.site-access-list .site-access-grant')!;
+  expect(rule.textContent).toContain('siteAccessOtpAllowed');
+  const list = container.querySelector('.site-access-credentials')!;
+  expect(list.textContent).toContain('siteCredentials');
+  expect(list.textContent).toContain('https://pw.example');
+  expect(list.textContent).toContain('siteAccessExpires');
+  expect(list.querySelector('time')!.getAttribute('dateTime')).toBe(
+    new Date(now + 7 * 86400_000).toISOString(),
+  );
+  await act(async () => list.querySelector<HTMLButtonElement>('.site-access-revoke')!.click());
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-revoke',
+    id: '22222222-2222-4222-8222-222222222222',
+  });
 });

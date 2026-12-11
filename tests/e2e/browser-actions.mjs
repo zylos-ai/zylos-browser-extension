@@ -212,6 +212,10 @@ function fixture(url, port) {
     <div class="cards"><div class="card"><span class="tag">READING</span><h2>Product overview</h2><p>Reviewing the current page</p><div class="bar"></div></div><div class="card"><span class="tag">COMPARING</span><h2>Key features</h2><p>Collecting useful details</p><div class="bar" style="animation-delay:-1s"></div></div></div>`;
   if (url.startsWith('/far-frame'))
     return `<!doctype html><title>Offscreen iframe</title><input type="password" value="fixture-password" aria-label="Password"><input id="otp" autocomplete="one-time-code" value="987654" aria-label="One-time code"><div style="height:2400px">Top</div><iframe style="width:450px;height:250px" src="http://localhost:${port}/frame"></iframe>`;
+  if (url.startsWith('/login-host'))
+    return `<!doctype html><title>Embedded login</title><h1>Host page</h1><iframe style="width:450px;height:200px" src="http://localhost:${port}/login-frame"></iframe>`;
+  if (url.startsWith('/login-frame'))
+    return `<!doctype html><title>Login frame</title><input id="frame-password" type="password" aria-label="Frame password">`;
   if (url.startsWith('/nested'))
     return `<!doctype html><title>Nested parent</title><iframe style="width:390px;height:150px" src="http://localhost:${port}/frame"></iframe>`;
   if (url.startsWith('/frame'))
@@ -2492,6 +2496,7 @@ try {
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
     const suggestion = (await panelState()).siteAccessSuggestion;
     assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
+    assert.equal(suggestion?.credentialOrigin, undefined, JSON.stringify(suggestion));
     const shot = async (name) => {
       if (!process.env.E2E_SCREENSHOT_DIR) return;
       await fs.mkdir(process.env.E2E_SCREENSHOT_DIR, { recursive: true });
@@ -2517,12 +2522,27 @@ try {
         /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)).click()`);
     else
       await previewPanel(
-        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-access-grant', origin: new URL(url).origin, mode: 'interactive', durationMinutes: 1440, allowOtp: true, allowPassword: true })})`,
+        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-grant', target: suggestion.target, origin: suggestion.target.origin, durationMinutes: 1440 })})`,
       );
     await eventually(
-      async () => (await panelState()).siteAccessSuggestion === undefined,
+      async () => ((await panelState()).siteAccess?.credentials ?? []).length > 0,
       8000,
-    ).catch(() => {});
+    );
+    const access = (await panelState()).siteAccess;
+    console.log(
+      'E2E68 credential entries:',
+      JSON.stringify(access.credentials.map((entry) => entry.origin)),
+      'site rules:',
+      access.grants.length,
+    );
+    // A separate permission: no site rule was created for the page.
+    assert.equal(
+      access.grants.some((grant) => grant.origin === new URL(url).origin),
+      false,
+      JSON.stringify(access.grants),
+    );
+    console.log('E2E68 loop still active after grant:', (await panelState()).loopActive);
+    assert.equal((await panelState()).loopActive, true, 'the grant must not end the task');
     await shot('e2e68-after-allow');
     const ended = await (async () => {
       try {
@@ -2559,6 +2579,77 @@ try {
     assert.ok(!JSON.stringify(inspected).includes('e2e-secret-68'), 'value must stay masked');
     console.log('E2E68 page value set, Agent read-back masked');
     await finishLoop(request, 'Password filled after owner allowed it');
+  });
+  await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {
+    let request = await askLoop('Loop: fill a password in an embedded login frame');
+    const action = async (method, params = {}) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+    await action('open', { url: url + 'login-host' });
+    const frameOrigin = `http://localhost:${new URL(url).port}`;
+    const frameRef = async () => {
+      const data = (await action('frames')).observation.page;
+      const frames = Array.isArray(data) ? data : data.frames;
+      const frame = frames.find((entry) => entry.url.includes('/login-frame'));
+      assert.ok(frame, JSON.stringify(data));
+      return (
+        await action('find', { selector: '#frame-password', frameId: frame.frameId || frame.id })
+      ).observation.page.matches[0].ref;
+    };
+    const denied = await action('fill', { ref: await frameRef(), text: 'e2e-frame-68' });
+    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    const suggestion = (await panelState()).siteAccessSuggestion;
+    console.log('E2E68 frame suggestion origin:', suggestion?.credentialOrigin);
+    assert.equal(suggestion?.credentialOrigin, frameOrigin, JSON.stringify(suggestion));
+    assert.equal(suggestion?.target.origin, new URL(url).origin);
+    const shown = await eventually(
+      () =>
+        previewPanel(`(() => {
+          const row = document.querySelector('.current-site-access-credential');
+          return row && row.textContent.includes(${JSON.stringify(frameOrigin)}) &&
+            [...row.querySelectorAll('button')].some((b) =>
+              /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)) ? 'found' : '';
+        })()`),
+      8000,
+    ).catch(() => '');
+    console.log('E2E68 frame prompt names the frame origin:', shown === 'found');
+    if (shown === 'found')
+      await previewPanel(`[...document.querySelector('.current-site-access-credential')
+        .querySelectorAll('button')].find((b) =>
+        /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)).click()`);
+    else
+      await previewPanel(
+        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-grant', target: suggestion.target, origin: frameOrigin, durationMinutes: 1440 })})`,
+      );
+    await eventually(
+      async () =>
+        ((await panelState()).siteAccess?.credentials ?? []).some(
+          (entry) => entry.origin === frameOrigin,
+        ),
+      8000,
+    );
+    assert.equal((await panelState()).loopActive, true, 'the grant must not end the task');
+    const filled = await action('fill', { ref: await frameRef(), text: 'e2e-frame-68' });
+    assert.equal(filled.failed, false, JSON.stringify(filled.results));
+    const { targetInfos } = await cdp('Target.getTargets');
+    const values = [];
+    for (const target of targetInfos.filter((t) => t.url.includes('/login-frame'))) {
+      const { sessionId: frameSession } = await cdp('Target.attachToTarget', {
+        targetId: target.targetId,
+        flatten: true,
+      });
+      const real = await cdp(
+        'Runtime.evaluate',
+        { expression: "document.querySelector('#frame-password').value", returnByValue: true },
+        frameSession,
+      );
+      values.push(real.result.value);
+    }
+    console.log('E2E68 frame password values:', JSON.stringify(values));
+    assert.ok(values.includes('e2e-frame-68'), JSON.stringify(values));
+    await finishLoop(request, 'Password filled in the embedded frame');
   });
   await check(
     'viewport observation reads all 200 rows and keeps screenshots explicit',

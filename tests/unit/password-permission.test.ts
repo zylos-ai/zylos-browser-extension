@@ -41,133 +41,238 @@ const input = (html: string) => {
   return element;
 };
 
-const grant = (p: any, origin: string, extra: Partial<{ otp: boolean; password: boolean }> = {}) =>
-  p.grantSiteAccess(
-    origin,
-    'interactive',
-    60,
-    'origin',
-    extra.otp === true,
-    undefined,
-    extra.password ?? true,
-  );
+// Credential entry (#68) is a separate permission; it needs an interactive site rule.
+const grant = async (p: any, origin: string, minutes = 60) => {
+  await p.grantSiteAccess(origin, 'interactive', 60);
+  await p.grantSiteCredential(origin, minutes);
+};
+// Stored data from #54: an interactive rule carrying the OTP flag itself.
+async function legacyOtpPolicy(origin: string) {
+  const now = Date.now();
+  saved = {
+    siteAccess: {
+      binding: 'recipient-a',
+      audit: [],
+      grants: [
+        {
+          id: crypto.randomUUID(),
+          origin,
+          mode: 'interactive',
+          createdAt: now - 1000,
+          expiresAt: now + 60 * 60_000,
+          allowOtp: true,
+        },
+      ],
+    },
+  };
+  vi.resetModules();
+  return policy();
+}
 
 describe('owner password site gate', () => {
-  it('is off by default and only an expiring interactive grant enables it', async () => {
+  it('is off by default and only an interactive rule plus a credential permission enables it', async () => {
     const p = await policy();
     const url = 'https://accounts.example/login';
     expect(p.sitePasswordAllowed(url)).toBe(false);
     await p.grantSiteAccess('https://accounts.example', 'interactive', 60);
     expect(p.sitePasswordAllowed(url)).toBe(false);
-    // OTP delegation does not imply password delegation, or the reverse.
-    await grant(p, 'https://accounts.example', { otp: true, password: false });
-    expect(p.sitePasswordAllowed(url)).toBe(false);
-    for (const args of [
-      ['https://accounts.example', 'interactive', null, 'origin'],
-      ['https://accounts.example', 'read-only', 60, 'origin'],
-      ['https://accounts.example', 'denied', 60, 'origin'],
-      ['*.example.com', 'interactive', null, 'domain'],
-    ] as const)
-      await expect(
-        p.grantSiteAccess(args[0], args[1], args[2], args[3], false, undefined, true),
-      ).rejects.toThrow('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE');
-    await grant(p, 'https://accounts.example');
-    expect(p.sitePasswordAllowed(url)).toBe(true);
-    expect(p.siteOtpAllowed(url)).toBe(false);
-    expect(p.sitePasswordAllowed('https://other.example/login')).toBe(false);
-    expect(p.sitePasswordAllowed('http://accounts.example/login')).toBe(false);
-    expect(p.passwordEntrySites()).toEqual(['https://accounts.example']);
     expect(p.otpEntrySites()).toEqual([]);
-    expect(p.siteAccessState().audit.at(-1)).toMatchObject({
-      action: 'grant-password',
-      origin: 'https://accounts.example',
-    });
-    await grant(p, 'https://accounts.example', { otp: true });
-    expect(p.siteOtpAllowed(url)).toBe(true);
+    await p.grantSiteCredential('https://accounts.example', 60);
     expect(p.sitePasswordAllowed(url)).toBe(true);
-    expect(p.siteAccessState().audit.at(-1)).toMatchObject({ action: 'grant-otp-password' });
+    expect(p.siteOtpAllowed(url)).toBe(true);
+    expect(p.passwordEntrySites()).toEqual(['https://accounts.example']);
+    expect(p.otpEntrySites()).toEqual(['https://accounts.example']);
+    expect(p.siteAccessState().credentials).toMatchObject([
+      { origin: 'https://accounts.example', expiresAt: expect.any(Number) },
+    ]);
+    expect(p.siteAccessState().audit.at(-1)).toMatchObject({
+      action: 'grant-credential',
+      origin: 'https://accounts.example',
+      allowed: true,
+    });
+    // The site rule is unchanged by the credential grant.
+    expect(p.siteAccessState().grants).toHaveLength(1);
+    expect(p.siteAccessState().grants[0]).not.toHaveProperty('allowOtp');
   });
 
-  it('survives restart, then stops on revoke, replacement, expiry or reset', async () => {
+  it('accepts only exact origins and expiring durations up to 30 days', async () => {
+    const p = await policy();
+    for (const origin of [
+      'https://accounts.example/login',
+      '*.example.com',
+      'accounts.example',
+      'ftp://accounts.example',
+    ])
+      await expect(p.grantSiteCredential(origin, 60)).rejects.toThrow('SITE_PATTERN_INVALID');
+    for (const minutes of [null, 0, 4, 30 * 24 * 60 + 1, 1.5])
+      await expect(
+        p.grantSiteCredential('https://accounts.example', minutes as number),
+      ).rejects.toThrow();
+    await p.grantSiteCredential('https://accounts.example', 30 * 24 * 60);
+    expect(p.siteAccessState().credentials).toHaveLength(1);
+  });
+
+  it('is exact-origin only: scheme, port and subdomains do not share it', async () => {
+    const p = await policy();
+    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain');
+    await p.grantSiteAccess('http://example.com', 'interactive', 60);
+    await p.grantSiteCredential('https://example.com', 60);
+    expect(p.sitePasswordAllowed('https://example.com/login')).toBe(true);
+    expect(p.sitePasswordAllowed('https://example.com:443/login')).toBe(true);
+    expect(p.sitePasswordAllowed('http://example.com/login')).toBe(false);
+    expect(p.sitePasswordAllowed('https://example.com:8443/login')).toBe(false);
+    expect(p.sitePasswordAllowed('https://login.example.com/')).toBe(false);
+    expect(p.siteOtpAllowed('https://login.example.com/')).toBe(false);
+  });
+
+  it('a credential permission alone never makes a site operable', async () => {
+    const p = await policy();
+    const url = 'https://accounts.example/login';
+    await p.grantSiteCredential('https://accounts.example', 60);
+    // Default rule: interactive but no custom rule; credential applies.
+    expect(p.sitePasswordAllowed(url)).toBe(true);
+    await p.grantSiteAccess('https://accounts.example', 'read-only', 60);
+    expect(p.siteAccessMode(url)).toBe('read-only');
+    expect(p.sitePasswordAllowed(url)).toBe(false);
+    expect(p.siteOtpAllowed(url)).toBe(false);
+    expect(p.passwordEntrySites()).toEqual([]);
+    expect(p.otpEntrySites()).toEqual([]);
+    expect(() => p.assertSiteAction(url, 'fill')).toThrow('SITE_READ_ONLY');
+    await p.grantSiteAccess('https://accounts.example', 'denied', null);
+    expect(p.sitePasswordAllowed(url)).toBe(false);
+    expect(p.siteOtpAllowed(url)).toBe(false);
+    // A default denial wins too.
+    await p.grantSiteCredential('https://shop.test', 60);
+    await p.updateDefaultSiteRule('billing', true, 'denied');
+    expect(p.sitePasswordAllowed('https://shop.test/billing')).toBe(false);
+    expect(p.sitePasswordAllowed('https://shop.test/home')).toBe(true);
+  });
+
+  it('survives restart, then stops on revoke, expiry or reset', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
     const url = 'https://login.example.com/';
     let p = await policy();
-    await grant(p, 'https://login.example.com');
+    await grant(p, 'https://login.example.com', 120);
     vi.resetModules();
     p = await policy();
     expect(p.sitePasswordAllowed(url)).toBe(true);
+    // Replacing the site rule does not touch the separate credential permission.
     await p.grantSiteAccess('https://login.example.com', 'interactive', 60);
+    expect(p.sitePasswordAllowed(url)).toBe(true);
+    await p.revokeSiteCredential(p.siteAccessState().credentials![0]!.id);
     expect(p.sitePasswordAllowed(url)).toBe(false);
-    await grant(p, 'https://login.example.com');
-    await p.revokeSiteAccess(p.siteAccessState().grants[0]!.id);
+    expect(p.siteAccessState().audit.at(-1)).toMatchObject({
+      action: 'revoke-credential',
+      allowed: false,
+    });
+    vi.resetModules();
+    p = await policy();
     expect(p.sitePasswordAllowed(url)).toBe(false);
-    await grant(p, 'https://login.example.com');
-    vi.advanceTimersByTime(60 * 60_000 + 1);
+    await p.grantSiteCredential('https://login.example.com', 30);
+    vi.advanceTimersByTime(30 * 60_000 + 1);
     expect(p.sitePasswordAllowed(url)).toBe(false);
     expect(p.passwordEntrySites()).toEqual([]);
-    await grant(p, 'https://login.example.com');
+    await p.grantSiteCredential('https://login.example.com', 30);
     await p.clearSiteAccess();
     expect(p.sitePasswordAllowed(url)).toBe(false);
+    expect(p.siteAccessState().credentials).toEqual([]);
   });
 
-  it('honors domain and pattern rules', async () => {
+  it('drops invalid stored credential entries and keeps loading older data without them', async () => {
+    const now = Date.now();
+    const valid = {
+      id: crypto.randomUUID(),
+      origin: 'https://ok.example',
+      createdAt: now - 1000,
+      expiresAt: now + 60_000,
+    };
+    saved = {
+      siteAccess: {
+        binding: 'recipient-a',
+        audit: [],
+        grants: [],
+        credentials: [
+          valid,
+          { ...valid, id: crypto.randomUUID(), origin: 'https://forever.example', expiresAt: null },
+          { ...valid, id: crypto.randomUUID(), origin: '*.wild.example' },
+          {
+            ...valid,
+            id: crypto.randomUUID(),
+            origin: 'https://long.example',
+            expiresAt: now + 31 * 24 * 60 * 60_000,
+          },
+          { ...valid, id: crypto.randomUUID(), origin: 'https://path.example/login' },
+          {
+            ...valid,
+            id: crypto.randomUUID(),
+            origin: 'https://future.example',
+            createdAt: now + 60_000,
+            expiresAt: now + 120_000,
+          },
+          {
+            ...valid,
+            id: crypto.randomUUID(),
+            origin: 'https://extra.example',
+            allowEverything: true,
+          },
+        ],
+      },
+    };
     const p = await policy();
-    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain', false, undefined, true);
-    expect(p.sitePasswordAllowed('https://login.example.com/')).toBe(true);
-    expect(p.sitePasswordAllowed('https://example.org/')).toBe(false);
-    await p.grantSiteAccess(
-      '^.*\\.example\\.net$',
-      'interactive',
-      60,
-      'domain-regex',
-      false,
-      undefined,
-      true,
-    );
-    expect(p.sitePasswordAllowed('https://login.example.net/')).toBe(true);
-    expect(p.passwordEntrySites()).toEqual(['*.example.com', '^.*\\.example\\.net$']);
+    expect(p.siteAccessState().recoveryRequired).toBeUndefined();
+    expect(p.siteAccessState().credentials).toEqual([valid]);
+    expect(p.sitePasswordAllowed('https://ok.example/')).toBe(true);
+    for (const origin of ['forever', 'long', 'path', 'future', 'extra'])
+      expect(p.sitePasswordAllowed(`https://${origin}.example/`)).toBe(false);
+    vi.resetModules();
+    saved = { siteAccess: { binding: 'recipient-a', audit: [], grants: [] } };
+    const older = await policy();
+    expect(older.siteAccessState().recoveryRequired).toBeUndefined();
+    expect(older.siteAccessState().credentials).toEqual([]);
   });
 
-  it('read-only or denied rules and default rules never allow password entry', async () => {
+  it('domain and pattern rules no longer carry password permission', async () => {
     const p = await policy();
-    await grant(p, 'https://accounts.example');
-    await p.grantSiteAccess('https://accounts.example', 'read-only', 60);
-    expect(p.sitePasswordAllowed('https://accounts.example/')).toBe(false);
-    await p.grantSiteAccess('https://accounts.example', 'denied', null);
-    expect(p.sitePasswordAllowed('https://accounts.example/')).toBe(false);
-    await p.updateDefaultSiteRule('billing', true, 'interactive');
-    expect(p.sitePasswordAllowed('https://shop.test/billing')).toBe(false);
+    await p.grantSiteAccess('*.example.com', 'interactive', 60, 'domain');
+    expect(p.sitePasswordAllowed('https://login.example.com/')).toBe(false);
+    // The old positional flags are gone from the API.
+    expect(p.grantSiteAccess.length).toBeLessThanOrEqual(5);
+    const now = Date.now();
+    saved = {
+      siteAccess: {
+        binding: 'recipient-a',
+        audit: [],
+        grants: [
+          {
+            id: crypto.randomUUID(),
+            origin: '*.example.com',
+            matchType: 'domain',
+            mode: 'interactive',
+            createdAt: now - 1000,
+            expiresAt: now + 60_000,
+            allowPassword: true,
+          },
+        ],
+      },
+    };
+    vi.resetModules();
+    const reloaded = await policy();
+    expect(reloaded.sitePasswordAllowed('https://login.example.com/')).toBe(false);
+    expect(reloaded.passwordEntrySites()).toEqual([]);
   });
 
-  it('rejects tampered stored password flags on permanent or read-only rules', async () => {
-    for (const tampered of [
-      { origin: 'https://forever.example', mode: 'interactive', expiresAt: null },
-      { origin: 'https://forever.example', mode: 'read-only', expiresAt: 'soon' },
-      { origin: '*.forever.example', matchType: 'domain', mode: 'read-only', expiresAt: 'soon' },
-    ]) {
-      vi.resetModules();
-      const p = await import('../../utils/site-access');
-      const now = Date.now();
-      saved = {
-        siteAccess: {
-          binding: 'recipient-a',
-          audit: [],
-          grants: [
-            {
-              id: crypto.randomUUID(),
-              ...tampered,
-              createdAt: now - 1000,
-              expiresAt: tampered.expiresAt === null ? null : now + 60_000,
-              allowPassword: true,
-            },
-          ],
-        },
-      };
-      await p.initializeSiteAccess('recipient-a');
-      expect(p.sitePasswordAllowed('https://forever.example/')).toBe(false);
-      expect(p.sitePasswordAllowed('https://a.forever.example/')).toBe(false);
-    }
+  it('still honors a legacy allowOtp rule for OTP only (#54)', async () => {
+    const p = await legacyOtpPolicy('https://accounts.example');
+    expect(p.siteOtpAllowed('https://accounts.example/login')).toBe(true);
+    expect(p.sitePasswordAllowed('https://accounts.example/login')).toBe(false);
+    expect(p.otpEntrySites()).toEqual(['https://accounts.example']);
+    expect(p.passwordEntrySites()).toEqual([]);
+    expect(p.siteLegacyOtpAccess('https://accounts.example/')).toBe(true);
+    // Adding a credential permission keeps both and lists the origin once.
+    await p.grantSiteCredential('https://accounts.example', 60);
+    expect(p.otpEntrySites()).toEqual(['https://accounts.example']);
+    expect(p.sitePasswordAllowed('https://accounts.example/login')).toBe(true);
   });
 });
 
@@ -249,12 +354,15 @@ describe('page actions fill a password only on owner-allowed sites', () => {
     expect(denied.field.value).toBe('');
     expect(secrets.passwordSecrets()).toEqual([]);
 
-    // OTP-only delegation still refuses password fields.
-    await grant(p, 'https://accounts.example', { otp: true, password: false });
-    const otpOnly = await setup('https://accounts.example/login');
+    // An interactive site rule alone still refuses password fields.
+    await p.grantSiteAccess('https://accounts.example', 'interactive', 60);
+    const ruleOnly = await setup('https://accounts.example/login');
     await expect(
-      otpOnly.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' }),
-    ).rejects.toMatchObject({ code: 'SENSITIVE_INPUT' });
+      ruleOnly.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' }),
+    ).rejects.toMatchObject({
+      code: 'SENSITIVE_INPUT',
+      frameUrl: 'https://accounts.example/login',
+    });
 
     await grant(p, 'https://accounts.example');
     const allowed = await setup('https://accounts.example/login');
@@ -273,13 +381,48 @@ describe('page actions fill a password only on owner-allowed sites', () => {
     expect(JSON.stringify(saved)).not.toContain('S3cret');
   });
 
+  it('writes an allowed password into the authorized field even if focus moved to another frame', async () => {
+    const p = await policy();
+    await grant(p, 'https://accounts.example');
+    const run = await setup('https://accounts.example/login');
+    // A cross-site iframe that steals focus would receive native text input.
+    const stolen = { value: '' };
+    run.send.mockImplementation(
+      ((original) => async (method: string, params: any) => {
+        if (method === 'Input.insertText') {
+          stolen.value = params.text;
+          return {};
+        }
+        return original(method, params);
+      })(run.send.getMockImplementation()!),
+    );
+    await run.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' });
+    expect(run.field.value).toBe('S3cret pass');
+    expect(stolen.value).toBe('');
+    expect(run.send.mock.calls.some(([method]) => method === 'Input.insertText')).toBe(false);
+  });
+
   it('does not extend another site rule to a password field in a different frame origin', async () => {
     const p = await policy();
     await grant(p, 'https://accounts.example');
     const other = await setup('https://widget.example/login');
+    // The refusal names the refusing frame, which is what the owner would authorize.
     await expect(
       other.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' }),
+    ).rejects.toMatchObject({ code: 'SENSITIVE_INPUT', frameUrl: 'https://widget.example/login' });
+    await p.grantSiteCredential('https://widget.example', 60);
+    const embedded = await setup('https://widget.example/login');
+    await embedded.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' });
+    expect(embedded.field.value).toBe('S3cret pass');
+  });
+
+  it('a legacy OTP-only rule still refuses password fields', async () => {
+    await legacyOtpPolicy('https://accounts.example');
+    const run = await setup('https://accounts.example/login');
+    await expect(
+      run.actions.run({ op: 'fill', ref: '@12345678-e1', text: 'S3cret pass' }),
     ).rejects.toMatchObject({ code: 'SENSITIVE_INPUT' });
+    expect(run.field.value).toBe('');
   });
 });
 

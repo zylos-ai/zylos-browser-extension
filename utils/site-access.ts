@@ -36,7 +36,7 @@ function originOf(value: unknown): string | undefined {
   }
 }
 
-const originSchema = z
+export const originSchema = z
   .string()
   .max(2048)
   .refine(
@@ -51,10 +51,9 @@ export const siteGrantSchema = z
     mode: siteModeSchema,
     createdAt: timestamp,
     expiresAt: timestamp.nullable(),
-    // Owner-only delegation of one-time-code entry (#54). Never set by default rules.
+    // Legacy (#54): one-time-code entry stored on the rule itself. Still loaded and
+    // honored, but no longer created; credential entry is now a separate permission.
     allowOtp: z.literal(true).optional(),
-    // Owner-only delegation of password/key field entry (#68). Never set by default rules.
-    allowPassword: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -67,11 +66,30 @@ export const siteGrantSchema = z
   .refine(
     (grant) => !grant.allowOtp || (grant.mode === 'interactive' && grant.expiresAt !== null),
     'One-time code entry requires an expiring interactive rule',
-  )
-  .refine(
-    (grant) => !grant.allowPassword || (grant.mode === 'interactive' && grant.expiresAt !== null),
-    'Password entry requires an expiring interactive rule',
   );
+/**
+ * Owner-only permission to let the Agent fill password, key and one-time-code
+ * fields (#68). Independent of the site rule, always expiring, exact origin only.
+ * It never makes a site operable by itself: the site rule must be interactive.
+ */
+export const siteCredentialSchema = z
+  .object({
+    id: z.string().uuid(),
+    origin: originSchema,
+    createdAt: timestamp,
+    expiresAt: timestamp,
+  })
+  .strict()
+  .refine(
+    (entry) =>
+      entry.expiresAt > entry.createdAt && entry.expiresAt - entry.createdAt <= MAX_GRANT_MS,
+    'Invalid credential permission lifetime',
+  );
+export const siteCredentialDurationSchema = z
+  .number()
+  .int()
+  .min(5)
+  .max(30 * 24 * 60);
 export const siteAccessEventSchema = z
   .object({
     id: z.string().uuid(),
@@ -86,6 +104,7 @@ export const siteAccessEventSchema = z
 export const siteAccessStateSchema = z
   .object({
     grants: z.array(siteGrantSchema).max(MAX_GRANTS),
+    credentials: z.array(siteCredentialSchema).max(MAX_GRANTS).optional(),
     audit: z.array(siteAccessEventSchema).max(MAX_EVENTS),
     defaults: defaultRulesSchema,
     recoveryRequired: z.boolean().optional(),
@@ -93,9 +112,11 @@ export const siteAccessStateSchema = z
   .strict();
 export type SiteGrant = z.infer<typeof siteGrantSchema>;
 export type SiteAccessEvent = z.infer<typeof siteAccessEventSchema>;
+export type SiteCredential = z.infer<typeof siteCredentialSchema>;
 const savedSchema = z.object({
   binding: z.string().min(1).max(512),
   grants: z.unknown(),
+  credentials: z.unknown().optional(),
   audit: z.unknown(),
   defaults: z.unknown().optional(),
   recoveryRequired: z.unknown().optional(),
@@ -107,6 +128,7 @@ const savedDefaultSchema = z.object({
 });
 
 let grants: SiteGrant[] = [];
+let credentials: SiteCredential[] = [];
 let audit: SiteAccessEvent[] = [];
 let defaults: DefaultSiteRule[] = defaultSiteRules();
 let recoveryRequired = false;
@@ -160,6 +182,15 @@ function liveGrant(url: unknown) {
       (grant.expiresAt === null || grant.expiresAt > now),
   );
 }
+function liveCredential(url: unknown) {
+  if (!initialized || recoveryRequired) return;
+  const origin = originOf(url);
+  if (!origin) return;
+  const now = Date.now();
+  return credentials.findLast(
+    (entry) => entry.origin === origin && entry.createdAt <= now && entry.expiresAt > now,
+  );
+}
 function decision(url: unknown) {
   if (recoveryRequired) return { mode: 'denied' } as const;
   const grant = liveGrant(url);
@@ -171,11 +202,13 @@ async function persist(
   nextGrants: SiteGrant[],
   nextAudit: SiteAccessEvent[],
   nextDefaults = defaults,
+  nextCredentials = credentials,
 ) {
   await chrome.storage.local.set({
     [SITE_ACCESS_KEY]: {
       binding,
       grants: nextGrants,
+      credentials: nextCredentials,
       audit: nextAudit,
       defaults: nextDefaults.map(({ id, enabled, mode }) => ({ id, enabled, mode })),
       ...(recoveryRequired ? { recoveryRequired: true } : {}),
@@ -189,6 +222,7 @@ export function siteAccessState(): z.infer<typeof siteAccessStateSchema> {
   audit = pruneAudit();
   return {
     grants: grants.map((grant) => ({ ...grant })),
+    credentials: credentials.map((entry) => ({ ...entry })),
     audit: audit.map((event) => ({ ...event })),
     defaults: defaults.map((rule) => ({ ...rule })),
     ...(recoveryRequired ? { recoveryRequired: true } : {}),
@@ -200,6 +234,7 @@ export function initializeSiteAccess(recipient: string): Promise<void> {
   revision++;
   initialized = false;
   grants = [];
+  credentials = [];
   audit = [];
   defaults = defaultSiteRules();
   recoveryRequired = true;
@@ -234,6 +269,17 @@ export function initializeSiteAccess(recipient: string): Promise<void> {
         }
         grants = grants.slice(-MAX_GRANTS);
       } else recoveryRequired = true;
+      // Optional for data saved before #68. Dropping an entry only removes permission.
+      if (Array.isArray(parsed.data.credentials)) {
+        for (const record of parsed.data.credentials.slice(-MAX_GRANTS)) {
+          const result = siteCredentialSchema.safeParse(record);
+          if (!result.success || result.data.createdAt > Date.now()) continue;
+          credentials = [
+            ...credentials.filter((previous) => previous.origin !== result.data.origin),
+            result.data,
+          ];
+        }
+      }
       if (Array.isArray(parsed.data.audit))
         audit = pruneAudit(
           parsed.data.audit.flatMap((record) => {
@@ -267,9 +313,7 @@ export function grantSiteAccess(
   mode: SiteGrant['mode'],
   durationMinutes: number | null,
   matchType: SiteMatchType = 'origin',
-  allowOtp = false,
   assertTarget?: () => Promise<void>,
-  allowPassword = false,
 ): Promise<void> {
   const epoch = generation;
   return serial(async () => {
@@ -279,12 +323,6 @@ export function grantSiteAccess(
     siteMatchTypeSchema.parse(matchType);
     if (!validSitePattern(origin, matchType)) fail('SITE_PATTERN_INVALID');
     siteDurationSchema.parse(durationMinutes);
-    z.boolean().parse(allowOtp);
-    if (allowOtp && (mode !== 'interactive' || durationMinutes === null))
-      fail('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
-    z.boolean().parse(allowPassword);
-    if (allowPassword && (mode !== 'interactive' || durationMinutes === null))
-      fail('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE');
     const now = Date.now();
     const grant = siteGrantSchema.parse({
       id: crypto.randomUUID(),
@@ -293,8 +331,6 @@ export function grantSiteAccess(
       mode,
       createdAt: now,
       expiresAt: durationMinutes === null ? null : now + durationMinutes * 60_000,
-      ...(allowOtp ? { allowOtp: true } : {}),
-      ...(allowPassword ? { allowPassword: true } : {}),
     });
     const next = [
       ...grants.filter(
@@ -312,14 +348,7 @@ export function grantSiteAccess(
             id: crypto.randomUUID(),
             at: now,
             origin,
-            action:
-              allowOtp && allowPassword
-                ? 'grant-otp-password'
-                : allowOtp
-                  ? 'grant-otp'
-                  : allowPassword
-                    ? 'grant-password'
-                    : 'grant',
+            action: 'grant',
             allowed: mode !== 'denied',
             mode,
             grantId: grant.id,
@@ -362,64 +391,148 @@ export function revokeSiteAccess(id: string): Promise<void> {
   });
 }
 
+/**
+ * Owner-only: let the Agent fill password/key/OTP fields on this exact origin
+ * (#68) for a limited time. Effective only while the site rule is interactive.
+ */
+export function grantSiteCredential(
+  origin: string,
+  durationMinutes: number,
+  assertTarget?: () => Promise<void>,
+): Promise<void> {
+  const epoch = generation;
+  return serial(async () => {
+    if (assertTarget) await assertTarget();
+    if (!initialized || !binding || epoch !== generation) fail('SITE_ACCESS_NOT_READY');
+    if (recoveryRequired) fail('SITE_ACCESS_RECOVERY_REQUIRED');
+    if (originOf(origin) !== origin) fail('SITE_PATTERN_INVALID');
+    siteCredentialDurationSchema.parse(durationMinutes);
+    const now = Date.now();
+    const entry = siteCredentialSchema.parse({
+      id: crypto.randomUUID(),
+      origin,
+      createdAt: now,
+      expiresAt: now + durationMinutes * 60_000,
+    });
+    const next = [
+      ...credentials.filter((value) => value.origin !== origin && value.expiresAt > now),
+      entry,
+    ];
+    if (next.length > MAX_GRANTS) fail('SITE_ACCESS_LIMIT');
+    const events = pruneAudit([
+      ...audit,
+      {
+        id: crypto.randomUUID(),
+        at: now,
+        origin,
+        action: 'grant-credential',
+        allowed: true,
+        grantId: entry.id,
+      },
+    ]);
+    await persist(grants, events, defaults, next);
+    if (epoch !== generation) {
+      await persist(grants, pruneAudit());
+      fail('SITE_ACCESS_CHANGED');
+    }
+    credentials = next;
+    audit = events;
+    revision++;
+  });
+}
+
+export function revokeSiteCredential(id: string): Promise<void> {
+  z.string().uuid().parse(id);
+  const revoked = credentials.find((entry) => entry.id === id);
+  revision++;
+  generation++;
+  credentials = credentials.filter((entry) => entry.id !== id);
+  if (revoked)
+    audit = pruneAudit([
+      ...audit,
+      {
+        id: crypto.randomUUID(),
+        at: Date.now(),
+        origin: revoked.origin,
+        action: 'revoke-credential',
+        allowed: false,
+        grantId: id,
+      },
+    ]);
+  return serial(async () => {
+    if (binding) await persist(grants, pruneAudit());
+  });
+}
+
+/** The live credential-entry permission for the exact origin of a URL, if any. */
+export function siteCredentialAccess(url: unknown): { id: string; expiresAt: number } | undefined {
+  const entry = liveCredential(url);
+  return entry && { id: entry.id, expiresAt: entry.expiresAt };
+}
+
 export function clearSiteAccess(): Promise<void> {
   revision++;
   generation++;
   grants = [];
+  credentials = [];
   audit = [];
   defaults = defaultSiteRules();
   recoveryRequired = false;
   return serial(async () => {
-    if (binding) await persist([], []);
+    if (binding) await persist([], [], defaults, []);
   });
 }
 
 /**
  * Whether the owner allowed Agent one-time-code entry for this exact frame URL.
- * Only a live, interactive custom grant with allowOtp qualifies; default rules,
- * recovery state and an uninitialized policy never do. Password fields are not
- * affected by this and stay user-only.
+ * The site rule must be interactive, plus either a live credential-entry
+ * permission for the exact origin (#68) or a legacy allowOtp rule (#54).
+ * Default rules, recovery state and an uninitialized policy never qualify.
  */
 export function siteOtpAllowed(url: unknown): boolean {
-  if (recoveryRequired) return false;
+  if (recoveryRequired || !initialized) return false;
   const result = decision(url);
-  return result.mode === 'interactive' && 'grant' in result && result.grant?.allowOtp === true;
+  if (result.mode !== 'interactive') return false;
+  return ('grant' in result && result.grant?.allowOtp === true) || !!liveCredential(url);
 }
 
 /**
  * Whether the owner allowed Agent password/key field entry for this exact frame
- * URL (#68). Same rules as siteOtpAllowed, independent of the OTP flag.
+ * URL (#68): an interactive site rule plus a live exact-origin credential permission.
  */
 export function sitePasswordAllowed(url: unknown): boolean {
-  if (recoveryRequired) return false;
-  const result = decision(url);
-  return result.mode === 'interactive' && 'grant' in result && result.grant?.allowPassword === true;
+  if (recoveryRequired || !initialized) return false;
+  return decision(url).mode === 'interactive' && !!liveCredential(url);
 }
 
-/** Live site rules that currently allow Agent OTP entry, for the Agent instructions. */
+/** Sites where the Agent may currently fill OTP fields, for the Agent instructions. */
 export function otpEntrySites(): string[] {
-  return entrySites('allowOtp');
-}
-
-/** Live site rules that currently allow Agent password entry (#68). */
-export function passwordEntrySites(): string[] {
-  return entrySites('allowPassword');
-}
-
-function entrySites(flag: 'allowOtp' | 'allowPassword'): string[] {
   if (!initialized || recoveryRequired) return [];
   const now = Date.now();
-  return grants
+  const legacy = grants
     .filter(
       (grant) =>
-        grant[flag] === true &&
+        grant.allowOtp === true &&
         grant.mode === 'interactive' &&
         grant.createdAt <= now &&
         grant.expiresAt !== null &&
         grant.expiresAt > now,
     )
-    .map((grant) => grant.origin)
-    .sort();
+    .map((grant) => grant.origin);
+  return [...new Set([...legacy, ...credentialSites()])].sort();
+}
+
+/** Sites where the Agent may currently fill password/key fields (#68). */
+export function passwordEntrySites(): string[] {
+  if (!initialized || recoveryRequired) return [];
+  return credentialSites().sort();
+}
+
+function credentialSites(): string[] {
+  return credentials
+    .filter((entry) => liveCredential(entry.origin) === entry)
+    .filter((entry) => decision(entry.origin).mode === 'interactive')
+    .map((entry) => entry.origin);
 }
 
 export function siteAccessSetting(url: unknown) {
@@ -432,14 +545,12 @@ export function siteAccessSetting(url: unknown) {
     mode,
     expiresAt: grant.expiresAt,
     ...(parsedDuration.success ? { durationMinutes: parsedDuration.data } : {}),
-    ...(grant.allowOtp && grant.allowPassword ? { allowSensitive: true as const } : {}),
   };
 }
 
-/** Whether the grant that applies to a URL lets the Agent fill OTP or password fields. */
-export function siteSensitiveAccess(url: unknown): { otp: boolean; password: boolean } {
-  const { grant } = decision(url);
-  return { otp: grant?.allowOtp === true, password: grant?.allowPassword === true };
+/** Whether the rule that applies to a URL carries the legacy OTP flag (#54). */
+export function siteLegacyOtpAccess(url: unknown): boolean {
+  return decision(url).grant?.allowOtp === true;
 }
 
 export function siteAccessMode(url: unknown): SiteGrant['mode'] {
@@ -497,7 +608,8 @@ export function recordSiteAccess(url: string, action: string, allowed: boolean):
   const origin = originOf(url);
   const result = decision(url);
   const grant = result.grant;
-  if (!initialized || !origin || (!result.rule && !grant)) return Promise.resolve();
+  if (!initialized || !origin || (!result.rule && !grant && !liveCredential(url)))
+    return Promise.resolve();
   const event = siteAccessEventSchema.parse({
     id: crypto.randomUUID(),
     at: Date.now(),

@@ -15,7 +15,12 @@ import { userMessageSchema } from './agent-message';
 import { taskNoticeSchema } from './task-notice';
 import { panelDiagnosticSchema } from './diagnostics-schema';
 import { currentSiteTargetSchema } from './current-site-access';
-import { siteAccessStateSchema, siteDurationSchema } from './site-access';
+import {
+  originSchema,
+  siteAccessStateSchema,
+  siteCredentialDurationSchema,
+  siteDurationSchema,
+} from './site-access';
 import { agentStartDurationSchema } from './agent-start-grant';
 import { workspaceViewSchema } from './workspace/connector';
 
@@ -132,6 +137,9 @@ export const remoteStateSchema = z.object({
       mode: z.enum(['read-only', 'interactive']).optional(),
       // A password/key/OTP field was refused on this page (#68).
       sensitive: z.literal(true).optional(),
+      // The exact origin of the frame whose field was refused; may differ from
+      // the top page for an embedded login frame. This is what gets authorized.
+      credentialOrigin: originSchema.optional(),
     })
     .optional(),
   detailedSharing: z
@@ -211,8 +219,6 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       target: currentSiteTargetSchema,
       mode: z.enum(['denied', 'read-only', 'interactive']),
       durationMinutes: siteDurationSchema,
-      // Owner-only: let the Agent fill passwords, keys and OTPs here (#54, #68).
-      allowSensitive: z.boolean().optional(),
     })
     .strict(),
   z
@@ -222,13 +228,20 @@ export const remoteRequestSchema = z.discriminatedUnion('type', [
       mode: z.enum(['denied', 'read-only', 'interactive']),
       matchType: z.enum(['origin', 'domain', 'domain-regex']).optional(),
       durationMinutes: siteDurationSchema,
-      // Owner-only: let the Agent fill one-time-code fields on this site (#54).
-      allowOtp: z.boolean().optional(),
-      // Owner-only: let the Agent fill password/key fields on this exact origin (#68).
-      allowPassword: z.boolean().optional(),
     })
     .strict(),
   z.object({ type: z.literal('remote-site-access-revoke'), id: z.string().uuid() }).strict(),
+  // Owner-only credential entry (password/key/OTP, #68), separate from the site rule.
+  // `origin` is the current page's origin or the refused frame's origin suggested for it.
+  z
+    .object({
+      type: z.literal('remote-site-credential-grant'),
+      target: currentSiteTargetSchema,
+      origin: originSchema,
+      durationMinutes: siteCredentialDurationSchema,
+    })
+    .strict(),
+  z.object({ type: z.literal('remote-site-credential-revoke'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('remote-site-access-reset') }).strict(),
   z
     .object({
