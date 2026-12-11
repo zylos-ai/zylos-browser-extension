@@ -2478,6 +2478,88 @@ try {
     assert.ok(matches[0].ref);
     await finishLoop(request, 'Frame read; sensitive input left to the user');
   });
+  await check('owner quick-allow lets the Agent fill a password field (#68)', async () => {
+    let request = await askLoop('Loop: fill a password after owner allows it');
+    const action = async (method, params = {}) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+    await action('open', { url: url + 'far-frame' });
+    const ref = async () =>
+      (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
+    const denied = await action('fill', { ref: await ref(), text: 'e2e-secret-68' });
+    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    const suggestion = (await panelState()).siteAccessSuggestion;
+    assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
+    const shot = async (name) => {
+      if (!process.env.E2E_SCREENSHOT_DIR) return;
+      await fs.mkdir(process.env.E2E_SCREENSHOT_DIR, { recursive: true });
+      const image = await cdp('Page.captureScreenshot', { format: 'png' }, sessionId);
+      await fs.writeFile(
+        path.join(process.env.E2E_SCREENSHOT_DIR, name + '.png'),
+        Buffer.from(image.data, 'base64'),
+      );
+    };
+    const clicked = await eventually(
+      () =>
+        previewPanel(`(() => {
+          const button = [...document.querySelectorAll('button')].find((b) =>
+            /Allow filling for 1 day|允许填写 1 天/.test(b.textContent));
+          return button ? 'found' : '';
+        })()`),
+      8000,
+    ).catch(() => '');
+    console.log('E2E68 prompt rendered in panel:', clicked === 'found');
+    await shot('e2e68-prompt');
+    if (clicked === 'found')
+      await previewPanel(`[...document.querySelectorAll('button')].find((b) =>
+        /Allow filling for 1 day|允许填写 1 天/.test(b.textContent)).click()`);
+    else
+      await previewPanel(
+        `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-access-grant', origin: new URL(url).origin, mode: 'interactive', durationMinutes: 1440, allowOtp: true, allowPassword: true })})`,
+      );
+    await eventually(
+      async () => (await panelState()).siteAccessSuggestion === undefined,
+      8000,
+    ).catch(() => {});
+    await shot('e2e68-after-allow');
+    const ended = await (async () => {
+      try {
+        await action('find', { selector: 'input[type=password]' });
+        return false;
+      } catch (error) {
+        return error.code === 'STALE_DECISION';
+      }
+    })();
+    console.log('E2E68 task ended by the grant:', ended);
+    // Widening a grant keeps the running task, so the Agent just retries.
+    assert.equal(ended, false, 'allowing the password fill must not end the task');
+    const filled = await action('fill', { ref: await ref(), text: 'e2e-secret-68' });
+    assert.equal(filled.failed, false, JSON.stringify(filled.results));
+    const { targetInfos } = await cdp('Target.getTargets');
+    const values = [];
+    for (const page of targetInfos.filter(
+      (t) => t.type === 'page' && t.url.includes('far-frame'),
+    )) {
+      const { sessionId: pageSession } = await cdp('Target.attachToTarget', {
+        targetId: page.targetId,
+        flatten: true,
+      });
+      const real = await cdp(
+        'Runtime.evaluate',
+        { expression: "document.querySelector('input[type=password]').value", returnByValue: true },
+        pageSession,
+      );
+      values.push(real.result.value);
+    }
+    console.log('E2E68 password values in far-frame tabs:', JSON.stringify(values));
+    assert.ok(values.includes('e2e-secret-68'), JSON.stringify(values));
+    const inspected = await action('inspect', { ref: await ref() });
+    assert.ok(!JSON.stringify(inspected).includes('e2e-secret-68'), 'value must stay masked');
+    console.log('E2E68 page value set, Agent read-back masked');
+    await finishLoop(request, 'Password filled after owner allowed it');
+  });
   await check(
     'viewport observation reads all 200 rows and keeps screenshots explicit',
     async () => {

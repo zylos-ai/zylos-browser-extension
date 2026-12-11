@@ -365,6 +365,13 @@ describe('decision transport background', () => {
       url,
     } as any);
     const site = await ask({ type: 'remote-current-site', windowId: 1 });
+    // Widening skips cleanup; narrowing an existing grant runs it.
+    await ask({
+      type: 'remote-current-site-grant',
+      target: site.value!.target,
+      mode: 'interactive',
+      durationMinutes: 1440,
+    });
     executor.release.mockImplementationOnce(async () => {
       vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
         documentId: 'replacement-doc',
@@ -375,11 +382,13 @@ describe('decision transport background', () => {
       await ask({
         type: 'remote-current-site-grant',
         target: site.value!.target,
-        mode: 'interactive',
+        mode: 'read-only',
         durationMinutes: 1440,
       }),
     ).toMatchObject({ ok: false, error: 'ui.error.currentSiteChanged' });
-    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe('denied');
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe(
+      'interactive',
+    );
   });
 
   it('re-arms a thirty-day rule without early release and never schedules permanent expiry', async () => {
@@ -2114,10 +2123,21 @@ describe('decision transport background', () => {
       allowSensitive: true,
     });
     expect(granted.ok).toBe(true);
+    // Widening keeps the running task so the Agent can retry the fill.
+    expect(executor.release).not.toHaveBeenCalled();
     expect((await state()).siteAccessSuggestion).toBeUndefined();
     expect(((await state()).siteAccess as any).grants).toMatchObject([
       { origin: 'https://example.com', allowOtp: true, allowPassword: true },
     ]);
+    // Dropping the password permission narrows access and stops the task.
+    const narrowed = await ask({
+      type: 'remote-current-site-grant',
+      target: suggestion.target,
+      mode: 'interactive',
+      durationMinutes: 1440,
+    });
+    expect(narrowed.ok).toBe(true);
+    expect(executor.release).toHaveBeenCalledWith(true, false, 'consent_changed');
   });
   it('retains a started operation result, queues its next request and never repeats a decision', async () => {
     const ws = await bootConnected(false, false, true, true);

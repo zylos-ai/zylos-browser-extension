@@ -79,6 +79,7 @@ import {
   siteAccessState,
   siteAccessMode,
   siteAccessSetting,
+  siteSensitiveAccess,
   siteAccessRevision,
   siteOtpAllowed,
   sitePasswordAllowed,
@@ -2179,6 +2180,27 @@ export function startRemoteBackground() {
     return `${runtimeEpoch}:${generation}`;
   }
 
+  const siteModeRank = { denied: 0, 'read-only': 1, interactive: 2 } as const;
+  function widensSiteAt(
+    url: string,
+    m: {
+      mode: keyof typeof siteModeRank;
+      durationMinutes?: number | null;
+      allowSensitive?: boolean;
+    },
+  ): boolean {
+    const current = siteAccessSetting(url);
+    if (siteModeRank[m.mode] < siteModeRank[current.mode]) return false;
+    const sensitive = siteSensitiveAccess(url);
+    if ((sensitive.otp || sensitive.password) && m.allowSensitive !== true) return false;
+    // Without a grant the page follows a default rule, and an expiring grant
+    // falls back to that same rule. Only a replaced grant can be cut short.
+    if (current.mode === 'denied' || !('expiresAt' in current)) return true;
+    if (m.durationMinutes == null) return true;
+    const nextExpiry = Date.now() + m.durationMinutes * 60_000;
+    return current.expiresAt !== null && nextExpiry >= current.expiresAt;
+  }
+
   async function assertCurrentSite(expected: CurrentSiteTarget) {
     const actual = await currentSiteDocument(expected.windowId);
     if (
@@ -2216,8 +2238,16 @@ export function startRemoteBackground() {
         case 'remote-current-site-grant': {
           const check = () => assertCurrentSite(m.target);
           await check();
-          idem.cancel();
-          await release(true, false, 'consent_changed');
+          // Widening the current site (e.g. the owner allowing a password fill the
+          // Agent just asked for) keeps the running task so the Agent can retry.
+          // Anything that narrows access still stops it first.
+          // Check both the open page and the origin root the grant replaces.
+          const page = await currentSiteDocument(m.target.windowId);
+          const widens = !!page && widensSiteAt(page.url, m) && widensSiteAt(m.target.origin, m);
+          if (!widens) {
+            idem.cancel();
+            await release(true, false, 'consent_changed');
+          }
           await grantSiteAccess(
             m.target.origin,
             m.mode,

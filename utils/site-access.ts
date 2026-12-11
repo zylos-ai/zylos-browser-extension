@@ -436,6 +436,12 @@ export function siteAccessSetting(url: unknown) {
   };
 }
 
+/** Whether the grant that applies to a URL lets the Agent fill OTP or password fields. */
+export function siteSensitiveAccess(url: unknown): { otp: boolean; password: boolean } {
+  const { grant } = decision(url);
+  return { otp: grant?.allowOtp === true, password: grant?.allowPassword === true };
+}
+
 export function siteAccessMode(url: unknown): SiteGrant['mode'] {
   return decision(url).mode;
 }
