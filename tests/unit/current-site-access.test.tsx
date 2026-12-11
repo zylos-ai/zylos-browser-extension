@@ -20,14 +20,38 @@ let root: Root, container: HTMLDivElement;
 let site: Record<string, unknown>;
 let save: ReturnType<typeof vi.fn<(request: RemoteRequest) => Promise<boolean>>>;
 const listener = { addListener: vi.fn(), removeListener: vi.fn() };
+type StorageListener = (changes: Record<string, { newValue?: unknown }>, area: string) => void;
+let stored: Record<string, unknown> = {};
+const storageListeners = new Set<StorageListener>();
+const notify = (changes: Record<string, { newValue?: unknown }>) =>
+  storageListeners.forEach((fn) => fn(changes, 'local'));
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  stored = {};
+  storageListeners.clear();
   site = { target, mode: 'read-only', durationMinutes: 1440, expiresAt: Date.now() + 1000 };
   vi.stubGlobal('chrome', {
     windows: { getCurrent: vi.fn(async () => ({ id: 1 })) },
     runtime: { sendMessage: vi.fn(async () => ({ ok: true, value: site })) },
     tabs: { onActivated: listener, onUpdated: listener },
+    storage: {
+      local: {
+        get: vi.fn(async () => ({ ...stored })),
+        set: vi.fn(async (value: Record<string, unknown>) => {
+          Object.assign(stored, value);
+          notify(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, { newValue: v }])));
+        }),
+        remove: vi.fn(async (key: string) => {
+          delete stored[key];
+          notify({ [key]: { newValue: undefined } });
+        }),
+      },
+      onChanged: {
+        addListener: (fn: StorageListener) => storageListeners.add(fn),
+        removeListener: (fn: StorageListener) => storageListeners.delete(fn),
+      },
+    },
   });
   save = vi.fn(async () => true);
   container = document.createElement('div');
@@ -78,7 +102,6 @@ it('shows the delegation checkbox only for Allow actions, off by default, and se
   const [mode, duration] = [...container.querySelectorAll<HTMLSelectElement>('form select')];
   await select(mode!, 'interactive');
   expect(box()!.checked).toBe(false);
-  expect(container.textContent).toContain('siteAccessInteractiveHint');
   expect(container.textContent).toContain('siteAccessAllowSensitive');
   await select(duration!, 'permanent');
   await act(async () => box()!.click());
@@ -154,22 +177,21 @@ it('offers a quick password/key/OTP grant after a refused field, only on the own
   expect(container.querySelector('.current-site-access')).toBeNull();
   await render({ target, mode: 'interactive', sensitive: true });
   expect(container.textContent).toContain('currentSiteNeedsSensitive');
-  const button = container.querySelector<HTMLButtonElement>(
-    '.current-site-access-allow-sensitive',
-  )!;
-  expect(button.textContent).toBe('currentSiteAllowSensitive');
+  expect(container.querySelector('select')).toBeNull();
+  const buttons = [
+    ...container.querySelectorAll<HTMLButtonElement>('.current-site-access-quick button'),
+  ];
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    'currentSiteAllowSensitive1Day',
+    'currentSiteAllowSensitive7Days',
+  ]);
   expect(save).not.toHaveBeenCalled();
-  const duration = container.querySelector<HTMLSelectElement>(
-    '.current-site-access-sensitive-duration',
-  )!;
-  expect([...duration.options].map((option) => option.value)).toEqual(['1440', '10080', '43200']);
-  expect(duration.value).toBe('1440');
-  await act(async () => button.click());
+  await act(async () => buttons[1]!.click());
   expect(save).toHaveBeenCalledExactlyOnceWith({
     type: 'remote-current-site-grant',
     target,
     mode: 'interactive',
-    durationMinutes: 1440,
+    durationMinutes: 10080,
     allowSensitive: true,
   });
   expect(back).toHaveBeenCalled();
@@ -191,7 +213,7 @@ it('does not offer the quick grant for another page or a blocked site', async ()
       />,
     );
   });
-  expect(container.querySelector('.current-site-access-allow-sensitive')).toBeNull();
+  expect(container.textContent).not.toContain('currentSiteAllowSensitive1Day');
   site = { target, mode: 'interactive' };
   await act(async () => {
     root.render(
@@ -211,5 +233,59 @@ it('does not offer the quick grant for another page or a blocked site', async ()
       />,
     );
   });
-  expect(container.querySelector('.current-site-access-allow-sensitive')).toBeNull();
+  expect(container.textContent).not.toContain('currentSiteAllowSensitive1Day');
+});
+
+const renderBar = (suggestion?: unknown) =>
+  act(async () => {
+    root.render(
+      <CurrentSiteAccess
+        state={{
+          ...initialRemoteState,
+          configured: true,
+          ...(suggestion ? { siteAccessSuggestion: suggestion as never } : {}),
+        }}
+        pending={false}
+        onSave={save}
+        onReturnToTask={vi.fn()}
+      />,
+    );
+  });
+
+it('hides the idle bar with the close button, persists it and restores it from the preference', async () => {
+  await renderBar();
+  expect(container.querySelector('.current-site-access')).not.toBeNull();
+  const close = container.querySelector<HTMLButtonElement>('.current-site-access-hide')!;
+  expect(close.getAttribute('aria-label')).toBe('currentSiteHideBar');
+  await act(async () => close.click());
+  expect(stored).toEqual({ currentSiteBarHidden: true });
+  expect(container.querySelector('.current-site-access')).toBeNull();
+  // A fresh panel reads the saved preference.
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await renderBar();
+  expect(container.querySelector('.current-site-access')).toBeNull();
+  const { setSiteBarVisible } = await import('../../utils/site-bar-preference');
+  await act(async () => setSiteBarVisible(true));
+  expect(stored).toEqual({});
+  expect(container.querySelector('.current-site-access')).not.toBeNull();
+});
+
+it('still shows prompts a task needs while the bar is hidden', async () => {
+  stored = { currentSiteBarHidden: true };
+  site = { target, mode: 'interactive' };
+  await renderBar({ target, mode: 'interactive', sensitive: true });
+  expect(container.textContent).toContain('currentSiteAllowSensitive1Day');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  site = { target, mode: 'read-only', durationMinutes: 1440, expiresAt: Date.now() + 1000 };
+  await renderBar({ target, mode: 'interactive' });
+  expect(container.textContent).toContain('currentSiteInteractiveShortTerm');
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  site = { target, mode: 'denied', durationMinutes: 1440, expiresAt: Date.now() + 1000 };
+  await renderBar();
+  expect(container.querySelector('.current-site-access')).toBeNull();
+  await renderBar({ target });
+  expect(container.textContent).toContain('currentSiteReadOnlyShortTerm');
 });

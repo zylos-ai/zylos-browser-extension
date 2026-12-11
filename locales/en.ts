@@ -13,10 +13,11 @@ export default {
   currentSiteTaskBlocked: 'This task is blocked by the current site settings.',
   currentSiteNeedsRead: 'This task needs at least read-only access.',
   currentSiteNeedsActions: 'This task needs permission to interact with this site.',
-  currentSiteNeedsSensitive:
-    'This task needs to fill a password, key or one-time code on this site. Only allow it if you gave the Agent that value for this task.',
-  currentSiteAllowSensitive:
-    'Allow the Agent to fill passwords, keys and one-time codes on {origin}',
+  currentSiteHideBar: 'Hide site permission bar',
+  currentSiteShowBar: 'Show current site permissions in the sidebar',
+  currentSiteNeedsSensitive: 'Needs to fill a password or code',
+  currentSiteAllowSensitive1Day: 'Allow filling for 1 day',
+  currentSiteAllowSensitive7Days: 'Allow filling for 7 days',
   currentSiteDefaultRule:
     'The default site rules currently apply. Saving creates a rule for this site.',
   currentSiteExpiresAt: 'Current access expires at {time}.',
@@ -76,13 +77,11 @@ export default {
   siteAccessPermanent: 'Permanent',
   siteAccessReadOnlyHint:
     'Allows opening, reading, screenshots and scrolling. Clicks, typing and submissions are blocked throughout this site.',
-  siteAccessInteractiveHint:
-    'Allows reading and actions on this site, including sensitive pages. Password and one-time-code fields stay with you unless you allow them below.',
+  siteAccessInteractiveHint: 'Allows reading and actions on this site, including sensitive pages.',
   siteAccessOtpAllowed: 'Agent may enter one-time codes',
-  siteAccessAllowSensitive: 'Allow the Agent to fill passwords, keys and one-time codes',
-  siteAccessAllowSensitiveHint:
-    'Off by default. The Agent may use only passwords, keys or codes you made available for the task; values stay hidden and are never saved. Ends when the rule expires or is revoked.',
-  siteAccessSensitiveAllowed: 'Agent may fill passwords and codes',
+  siteAccessAllowSensitive: 'Allow filling passwords, keys and codes',
+  siteAccessAllowSensitiveHint: 'Off by default. Entered values are never saved.',
+  siteAccessSensitiveAllowed: 'Can fill passwords',
   siteAccessPasswordAllowed: 'Agent may fill passwords',
   siteAccessGrant: 'Add rule',
   siteAccessGrants: 'Custom rules',

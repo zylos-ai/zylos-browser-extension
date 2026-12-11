@@ -73,8 +73,7 @@ through the usual task observations. Only the local panel can change permissions
 
 An expiring interactive rule (exact site, domain or pattern) can optionally let
 the Agent fill password, key and one-time-code (OTP) fields on the matching
-sites, using the single "Allow the Agent to fill passwords, keys and one-time
-codes" option in the panel's Add-rule form or the sidebar's current-site
+sites, using the single "Allow filling passwords, keys and codes" option in the panel's Add-rule form or the sidebar's current-site
 settings (#54, #68). It is off by default and only the local extension UI can
 turn it on; the Agent, Relay and webpages cannot. It ends when the rule expires,
 is replaced or is revoked; read-only and blocked rules and default rules never

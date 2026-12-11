@@ -8,6 +8,7 @@ import {
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { siteModeSchema, type SiteMode } from '../utils/site-rules';
 import { siteDurationSchema } from '../utils/site-access';
+import { setSiteBarVisible, useSiteBarVisible } from '../utils/site-bar-preference';
 import { useI18n } from './LanguageProvider';
 import './site-access.css';
 
@@ -31,6 +32,11 @@ const quickReadOnlyOptions = [
 const quickInteractiveOptions = [
   ['currentSiteInteractiveShortTerm', minutesPerDay],
   ['currentSiteInteractiveLongTerm', null],
+] as const;
+// Quick password/key/OTP grants after a refused field (#68); always expiring.
+const quickSensitiveOptions = [
+  ['currentSiteAllowSensitive1Day', minutesPerDay],
+  ['currentSiteAllowSensitive7Days', 7 * minutesPerDay],
 ] as const;
 const durations = {
   [minutesPerDay]: 'siteAccess1Day',
@@ -62,9 +68,9 @@ export function CurrentSiteAccess({
   } | null>(null);
   // Owner-only password/key/OTP delegation (#68); off unless the saved rule has it.
   const [allowSensitive, setAllowSensitive] = useState(false);
+  const barVisible = useSiteBarVisible();
   const [mode, setMode] = useState<SiteMode>('read-only');
   const [duration, setDuration] = useState(String(minutesPerDay));
-  const [quickSensitiveDuration, setQuickSensitiveDuration] = useState(String(minutesPerDay));
   const { configured, keyId, relayUrl, siteAccessRevision, connected, connecting } = state;
 
   useEffect(() => {
@@ -149,6 +155,9 @@ export function CurrentSiteAccess({
   const needsActions =
     site.mode === 'read-only' && suggestedMode === 'interactive' && !needsSensitive;
   const quickAccess = blocked || needsActions || needsSensitive;
+  // Hidden by the owner: only prompts a task needs stay visible.
+  const actionNeeded = needsSensitive || needsActions || (blocked && !!matchedSuggestion);
+  if (!barVisible && !actionNeeded && !editing) return null;
 
   async function save(
     target: CurrentSiteTarget,
@@ -225,6 +234,18 @@ export function CurrentSiteAccess({
         >
           {t(quickAccess ? 'currentSiteMoreSettings' : 'currentSiteAccess')}
         </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs current-site-access-hide"
+          aria-label={t('currentSiteHideBar')}
+          title={t('currentSiteHideBar')}
+          onClick={() => {
+            setEditing(null);
+            void setSiteBarVisible(false).catch(() => {});
+          }}
+        >
+          ×
+        </button>
       </div>
       {quickAccess && !editing && (
         <>
@@ -254,39 +275,18 @@ export function CurrentSiteAccess({
                   {t(label)}
                 </button>
               ))}
-            {needsSensitive && (
-              <>
-                <select
-                  className="select current-site-access-sensitive-duration"
-                  aria-label={t('siteAccessDuration')}
-                  value={quickSensitiveDuration}
-                  disabled={pending}
-                  onChange={(event) => setQuickSensitiveDuration(event.target.value)}
-                >
-                  {(
-                    [
-                      [minutesPerDay, 'siteAccess1Day'],
-                      [7 * minutesPerDay, 'siteAccess7Days'],
-                      [30 * minutesPerDay, 'siteAccess30Days'],
-                    ] as const
-                  ).map(([minutes, label]) => (
-                    <option key={minutes} value={String(minutes)}>
-                      {t(label)}
-                    </option>
-                  ))}
-                </select>
+            {needsSensitive &&
+              quickSensitiveOptions.map(([label, durationMinutes]) => (
                 <button
+                  key={label}
                   type="button"
-                  className="btn btn-sm current-site-access-allow-sensitive"
+                  className="btn btn-sm"
                   disabled={pending}
-                  onClick={() =>
-                    void save(site.target, 'interactive', Number(quickSensitiveDuration), true)
-                  }
+                  onClick={() => void save(site.target, 'interactive', durationMinutes, true)}
                 >
-                  {t('currentSiteAllowSensitive', { origin: site.target.origin })}
+                  {t(label)}
                 </button>
-              </>
-            )}
+              ))}
             {!needsSensitive &&
               quickInteractiveOptions.map(([label, durationMinutes]) => (
                 <button
@@ -361,7 +361,6 @@ export function CurrentSiteAccess({
           </div>
           {mode === 'interactive' && (
             <div className="site-access-otp current-site-access-sensitive">
-              <p className="settings-hint">{t('siteAccessInteractiveHint')}</p>
               <label className="site-access-default-toggle">
                 <input
                   type="checkbox"

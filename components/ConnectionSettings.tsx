@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { SettingsGroup, SettingsItem, SettingsLink, Switch } from './SettingsList';
 import { useI18n } from './LanguageProvider';
 import { languagePreference } from '../utils/i18n';
+import { setSiteBarVisible, useSiteBarVisible } from '../utils/site-bar-preference';
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { DetailedDiagnosticsSettings } from './DetailedDiagnosticsSettings';
 import { SiteAccessSettings } from './SiteAccessSettings';
@@ -34,6 +35,7 @@ export function ConnectionSettings({
   onOpenConnect: () => void;
 }) {
   const { t, preference, changeLanguage, savingLanguage, languageError } = useI18n();
+  const siteBarVisible = useSiteBarVisible();
   const [page, setPage] = useState<'main' | 'site-access' | 'detailed'>('main');
   const connection = state.workspace?.connection;
   const ruleCount = state.siteAccess?.grants?.length ?? 0;
@@ -158,6 +160,19 @@ export function ConnectionSettings({
               describedBy="network-observation-hint"
               disabled={pending}
               onClick={onNetworkToggle}
+            />
+          }
+        />
+        <SettingsItem
+          label={t('currentSiteShowBar')}
+          labelId="site-bar-label"
+          htmlFor="site-bar-visible"
+          control={
+            <Switch
+              id="site-bar-visible"
+              checked={siteBarVisible}
+              labelledBy="site-bar-label"
+              onClick={() => void setSiteBarVisible(!siteBarVisible).catch(() => {})}
             />
           }
         />
