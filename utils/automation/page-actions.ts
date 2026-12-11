@@ -7,8 +7,9 @@ import {
   recordSiteAccess,
   siteAccessRevision,
   siteOtpAllowed,
+  sitePasswordAllowed,
 } from '../site-access';
-import { rememberOtpSecret } from '../otp-secrets';
+import { rememberOtpSecret, rememberPasswordSecret } from '../otp-secrets';
 import { clickCopy, domAction } from './injected-functions';
 import { looksLikeSecret } from './network-observation';
 import pageQuery from './injected/page-query.js?raw';
@@ -47,6 +48,22 @@ export type ActionsIO = {
 function fail(code: string, message = code): never {
   throw Object.assign(new Error(message), { code });
 }
+// A refused password/key/OTP field names its own frame (#68): that exact origin is
+// what the owner would authorize. Kept non-enumerable so it stays out of payloads.
+// `targetField` marks a refusal of the element the Agent's fill/type addressed:
+// only that refusal may suggest a credential grant to the owner. A focus-chain
+// refusal (keypress, Tab) can name any frame that grabbed focus.
+function failSensitive(
+  frameUrl: string | undefined,
+  message = 'SENSITIVE_INPUT',
+  targetField = false,
+): never {
+  const error = Object.assign(new Error(message), { code: 'SENSITIVE_INPUT' });
+  Object.defineProperty(error, 'frameUrl', { value: frameUrl, enumerable: false });
+  Object.defineProperty(error, 'targetField', { value: targetField, enumerable: false });
+  throw error;
+}
+const targetInputActions = ['focus', 'prepare-input', 'commit-input', 'write-sensitive'];
 const mask = (values: string[] = []) =>
   values.reduce((n, v) => n | ({ Alt: 1, Control: 2, Meta: 4, Shift: 8 }[v] || 0), 0);
 export class PageActions {
@@ -145,12 +162,27 @@ export class PageActions {
     this.io.beforeInput?.();
     await this.assertCurrentFrameAction(element.frame, command.op);
     await this.assertFocusedInput(command.op);
-    if (committed?.otp === true) {
-      // Owner-allowed one-time code (#54): redact it from diagnostics and keep
-      // an origin-only audit record. The value itself is never stored.
-      rememberOtpSecret(command.text);
+    const sensitive = committed?.otp === true || committed?.password === true;
+    if (sensitive) {
+      // Owner-allowed one-time code (#54) or password/key (#68): redact it from
+      // diagnostics; the value itself is never stored.
+      if (committed?.otp === true) rememberOtpSecret(command.text);
+      else rememberPasswordSecret(command.text);
+      // Page focus may sit in another (cross-site) frame by now; write the value
+      // into the authorized element itself instead of the focused one.
+      await this.call(element, 'write-sensitive', {
+        text: command.text,
+        replace: command.op === 'fill',
+      });
+      // Origin-only audit record, kept only once the value was actually written
+      // (the executor's last-moment gate can still refuse the write).
       if (element.frame.url)
-        void recordSiteAccess(element.frame.url, 'otp-fill', true).catch(() => {});
+        void recordSiteAccess(
+          element.frame.url,
+          committed?.otp === true ? 'otp-fill' : 'password-fill',
+          true,
+        ).catch(() => {});
+      return { done: true };
     }
     await this.io.send('Input.insertText', { text: command.text });
     return { done: true };
@@ -172,7 +204,7 @@ export class PageActions {
     return frames.filter(allowed);
   }
   private async call(element: Element, action: string, option?: unknown): Promise<any> {
-    const operation = ['focus', 'prepare-input', 'commit-input'].includes(action)
+    const operation = ['focus', 'prepare-input', 'commit-input', 'write-sensitive'].includes(action)
       ? 'fill'
       : action === 'select'
         ? 'select'
@@ -191,7 +223,12 @@ export class PageActions {
           { value: action },
           { value: option },
           // Evaluated per call for the element's own frame from owner-only rules.
-          { value: { otp: siteOtpAllowed(element.frame.url) } },
+          {
+            value: {
+              otp: siteOtpAllowed(element.frame.url),
+              password: sitePasswordAllowed(element.frame.url),
+            },
+          },
         ],
         returnByValue: true,
       },
@@ -202,7 +239,14 @@ export class PageActions {
       const message =
         response.exceptionDetails.exception?.description?.split('\n')[0] ||
         response.exceptionDetails.text;
-      fail(/Password|OTP/.test(message) ? 'SENSITIVE_INPUT' : 'ELEMENT_ERROR', message);
+      if (/Password|OTP/.test(message)) {
+        // Confirm from the element's own state, not only the page-world text.
+        const targetField =
+          targetInputActions.includes(action) &&
+          (await this.call(element, 'sensitive').catch(() => undefined)) === true;
+        failSensitive(element.frame.url, message, targetField);
+      }
+      fail('ELEMENT_ERROR', message);
     }
     return response.result?.value;
   }
@@ -706,7 +750,7 @@ export class PageActions {
     if (command.ref) await this.call(await this.resolve(command.ref), 'focus');
     for (const frame of await this.safeFrames()) {
       const focus = await this.query(frame, 'focus');
-      if (focus?.focused && focus.sensitive) fail('SENSITIVE_INPUT');
+      if (focus?.focused && focus.sensitive) failSensitive(frame.url);
       // Closed shadow roots do not expose activeElement to a document query.
       // The accessibility tree still identifies their focused control.
       if (focus?.focused) {
@@ -739,7 +783,7 @@ export class PageActions {
           if (
             (await this.call({ objectId: resolved.object.objectId, frame }, 'inspect'))?.sensitive
           )
-            fail('SENSITIVE_INPUT');
+            failSensitive(frame.url);
         }
       }
     }

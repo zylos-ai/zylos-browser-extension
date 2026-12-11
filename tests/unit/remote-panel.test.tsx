@@ -2562,7 +2562,12 @@ test('paused state shows the notice and Resume', async () => {
 });
 
 test('paused: send error folds into the single paused notice, Pause is icon-only', async () => {
-  state = { ...state, workspace: workspaceConnected(), paused: true, error: 'ui.error.browserPausedError' };
+  state = {
+    ...state,
+    workspace: workspaceConnected(),
+    paused: true,
+    error: 'ui.error.browserPausedError',
+  };
   await mount();
   expect(container.querySelectorAll('.paused-notice')).toHaveLength(1);
   expect(container.querySelector('.paused-notice')?.classList.contains('is-attention')).toBe(true);

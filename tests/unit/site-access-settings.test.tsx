@@ -299,47 +299,137 @@ it('disables default-rule controls while a mutation is pending', async () => {
   );
 });
 
-it('offers owner OTP delegation only for expiring interactive rules and shows it on the rule', async () => {
+it('has no password/key/OTP option in the site-rule editor', async () => {
   await render();
   await setValue('#site-access-origin', 'https://accounts.example');
-  expect(container.querySelector('#site-access-allow-otp')).toBeNull();
   await setValue('#site-access-mode', 'interactive');
-  const box = container.querySelector<HTMLInputElement>('#site-access-allow-otp')!;
-  expect(box.checked).toBe(false);
-  expect(container.textContent).toContain('siteAccessAllowOtpHint');
-  await setValue('#site-access-duration', 'permanent');
-  await act(async () => box.click());
+  expect(container.querySelector('#site-access-allow-sensitive')).toBeNull();
+  expect(container.querySelector('.site-access-add input[type=checkbox]')).toBeNull();
   const durations = [...container.querySelectorAll('#site-access-duration option')].map(
     (option) => (option as HTMLOptionElement).value,
   );
-  expect(durations).toEqual(['1', '7', '30']);
-  expect(container.querySelector<HTMLSelectElement>('#site-access-duration')!.value).toBe('30');
+  expect(durations).toEqual(['1', '7', '30', 'permanent']);
   await submit();
   expect(change).toHaveBeenCalledExactlyOnceWith({
     type: 'remote-site-access-grant',
     origin: 'https://accounts.example',
     matchType: 'origin',
     mode: 'interactive',
-    durationMinutes: 43200,
-    allowOtp: true,
+    durationMinutes: 1440,
   });
-  change.mockClear();
-  // Switching away from interactive never sends a stale OTP flag.
-  await setValue('#site-access-mode', 'read-only');
-  await submit();
-  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowOtp');
+});
+
+it('keeps the legacy OTP badge and lists credential sites with expiry and revoke', async () => {
+  const now = Date.now();
   state.siteAccess!.grants = [
     {
-      id: 'otp',
-      origin: 'https://accounts.example',
       mode: 'interactive',
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 86400_000,
+      createdAt: now,
+      expiresAt: now + 86400_000,
+      id: 'otp',
+      origin: '*.otp.example',
+      matchType: 'domain',
       allowOtp: true,
     },
   ];
+  state.siteAccess!.credentials = [
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      origin: 'https://pw.example',
+      createdAt: now,
+      expiresAt: now + 7 * 86400_000,
+    },
+  ];
   await render();
-  expect(container.querySelector('.site-access-grant')!.textContent).toContain(
-    'siteAccessOtpAllowed',
+  const rule = container.querySelector('.site-access-list .site-access-grant')!;
+  expect(rule.textContent).toContain('siteAccessOtpAllowed');
+  const list = container.querySelector('.site-access-credentials')!;
+  expect(list.textContent).toContain('siteCredentials');
+  expect(list.textContent).toContain('https://pw.example');
+  expect(list.textContent).toContain('siteAccessExpires');
+  expect(list.querySelector('time')!.getAttribute('dateTime')).toBe(
+    new Date(now + 7 * 86400_000).toISOString(),
   );
+  await act(async () => list.querySelector<HTMLButtonElement>('.site-access-revoke')!.click());
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-revoke',
+    id: '22222222-2222-4222-8222-222222222222',
+  });
+});
+
+it('adds a long-term credential entry and lists it without an expiry time', async () => {
+  const now = Date.now();
+  state.siteAccess!.credentials = [
+    {
+      id: '33333333-3333-4333-8333-333333333333',
+      origin: 'https://forever.example',
+      createdAt: now,
+      expiresAt: null,
+    },
+  ];
+  await render();
+  const list = container.querySelector('.site-access-credentials')!;
+  expect(list.textContent).toContain('siteCredentialNoExpiry');
+  expect(list.querySelector('time')).toBeNull();
+  expect(
+    [...container.querySelectorAll<HTMLOptionElement>('#site-credential-duration option')].map(
+      (option) => option.value,
+    ),
+  ).toEqual(['1', '7', '30', 'permanent']);
+  await setValue('#site-credential-origin', 'https://accounts.example.com');
+  await setValue('#site-credential-duration', 'permanent');
+  await act(async () => {
+    container
+      .querySelector('.site-credential-add')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://accounts.example.com',
+    durationMinutes: null,
+  });
+});
+
+it('normalizes common origin spellings and keeps the input with a specific error (#72)', async () => {
+  await render();
+  const submit = () =>
+    act(async () => {
+      container
+        .querySelector('.site-credential-add')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  const input = () => container.querySelector<HTMLInputElement>('#site-credential-origin')!;
+  const error = () => container.querySelector('#site-credential-origin-error')?.textContent;
+  for (const [typed, key] of [
+    ['example.com', 'siteCredentialOriginInvalid'],
+    ['ftp://example.com', 'siteCredentialOriginScheme'],
+    ['https://user:pw@example.com', 'siteCredentialOriginUserinfo'],
+    ['https://example.com/login', 'siteCredentialOriginPath'],
+    ['https://example.com/?a=1', 'siteCredentialOriginPath'],
+    ['https://*.example.com', 'siteCredentialOriginWildcard'],
+  ] as const) {
+    await setValue('#site-credential-origin', typed);
+    await submit();
+    expect(error()).toBe(key);
+    expect(input().value).toBe(typed);
+  }
+  expect(change).not.toHaveBeenCalled();
+  await setValue('#site-credential-origin', ' HTTPS://Accounts.Example.COM:443/ ');
+  expect(error()).toBeUndefined();
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://accounts.example.com',
+    durationMinutes: 1440,
+  });
+  expect(input().value).toBe('');
+  change.mockClear();
+  // A trailing dot is canonicalized the same way the background does.
+  await setValue('#site-credential-origin', 'https://example.com.');
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-credential-add',
+    origin: 'https://example.com',
+    durationMinutes: 1440,
+  });
 });

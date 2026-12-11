@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { RemoteRequest, RemoteState } from '../utils/remote';
 import { useI18n } from './LanguageProvider';
 import type { TranslationKey } from '../utils/i18n';
+import { originSchema } from '../utils/site-access';
+import { pageUrl } from '../utils/site-rules';
 import './site-access.css';
 
 const defaultLabels: Record<string, TranslationKey> = {
@@ -21,6 +23,38 @@ const defaultLabels: Record<string, TranslationKey> = {
   'exact-finance': 'siteDefaultExactFinance',
 };
 
+// Settings credential form (#72): accept common spellings of an exact origin
+// (trailing slash, uppercase host, default port) and name what is wrong otherwise.
+export function normalizeCredentialOrigin(
+  input: string,
+): { origin: string } | { error: TranslationKey } {
+  const value = input.trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { error: 'siteCredentialOriginInvalid' };
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    return { error: 'siteCredentialOriginScheme' };
+  if (url.username || url.password) return { error: 'siteCredentialOriginUserinfo' };
+  if (
+    (url.pathname && url.pathname !== '/') ||
+    url.search ||
+    url.hash ||
+    value.endsWith('?') ||
+    value.endsWith('#')
+  )
+    return { error: 'siteCredentialOriginPath' };
+  if (url.hostname.includes('*')) return { error: 'siteCredentialOriginWildcard' };
+  // Same canonical form the background accepts (e.g. a trailing dot is dropped),
+  // so a submitted value is never silently refused after the input was cleared.
+  const origin = pageUrl(value)?.origin;
+  if (!origin || !originSchema.safeParse(origin).success)
+    return { error: 'siteCredentialOriginInvalid' };
+  return { origin };
+}
+
 export function SiteAccessSettings({
   state,
   pending,
@@ -35,12 +69,13 @@ export function SiteAccessSettings({
   const [matchType, setMatchType] = useState<'origin' | 'domain' | 'domain-regex'>('origin');
   const [mode, setMode] = useState<'denied' | 'read-only' | 'interactive'>('read-only');
   const [duration, setDuration] = useState('1');
-  const [allowOtp, setAllowOtp] = useState(false);
-  // OTP delegation only applies to expiring interactive rules (#54).
-  const otpAvailable = mode === 'interactive';
-  const otpSelected = otpAvailable && allowOtp;
   const [now, setNow] = useState(Date.now);
+  const [credentialOrigin, setCredentialOrigin] = useState('');
+  const [credentialDays, setCredentialDays] = useState('1');
+  const [credentialError, setCredentialError] = useState<TranslationKey | null>(null);
   const grants = state.siteAccess?.grants ?? [];
+  // Credential entry (password/key/OTP, #68) is a separate permission, expiring or long-term.
+  const credentials = state.siteAccess?.credentials ?? [];
   const audit = state.siteAccess?.audit ?? [];
   const defaults = state.siteAccess?.defaults ?? [];
   useEffect(() => {
@@ -95,7 +130,6 @@ export function SiteAccessSettings({
                 matchType,
                 mode,
                 durationMinutes: duration === 'permanent' ? null : Number(duration) * 24 * 60,
-                ...(otpSelected ? { allowOtp: true } : {}),
               });
             }}
           >
@@ -173,7 +207,7 @@ export function SiteAccessSettings({
                   <option value="1">{t('siteAccess1Day')}</option>
                   <option value="7">{t('siteAccess7Days')}</option>
                   <option value="30">{t('siteAccess30Days')}</option>
-                  {!otpSelected && <option value="permanent">{t('siteAccessPermanent')}</option>}
+                  <option value="permanent">{t('siteAccessPermanent')}</option>
                 </select>
               </label>
             </div>
@@ -186,27 +220,6 @@ export function SiteAccessSettings({
                     : 'siteAccessInteractiveHint',
               )}
             </p>
-            {otpAvailable && (
-              <div className="site-access-otp">
-                <label className="site-access-default-toggle" htmlFor="site-access-allow-otp">
-                  <input
-                    id="site-access-allow-otp"
-                    type="checkbox"
-                    checked={allowOtp}
-                    disabled={disabled}
-                    aria-describedby="site-access-otp-hint"
-                    onChange={(event) => {
-                      setAllowOtp(event.target.checked);
-                      if (event.target.checked && duration === 'permanent') setDuration('30');
-                    }}
-                  />
-                  <span>{t('siteAccessAllowOtp')}</span>
-                </label>
-                <p id="site-access-otp-hint" className="settings-hint">
-                  {t('siteAccessAllowOtpHint')}
-                </p>
-              </div>
-            )}
             <button
               className="btn btn-primary save-button"
               type="submit"
@@ -256,6 +269,111 @@ export function SiteAccessSettings({
                 disabled={disabled}
                 aria-label={t('siteAccessRevokeOrigin', { origin: grant.origin })}
                 onClick={() => onChange?.({ type: 'remote-site-access-revoke', id: grant.id })}
+              >
+                {t('siteAccessRevoke')}
+              </button>
+            </div>
+          ))}
+        </div>
+      </details>
+      <details className="site-access-list site-access-credentials">
+        <summary>
+          {t('siteCredentials')} <span className="site-access-count">({credentials.length})</span>
+        </summary>
+        <p className="settings-hint">{t('siteCredentialsHint')}</p>
+        <form
+          className="settings-form site-credential-add"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (disabled || !credentialOrigin.trim()) return;
+            const normalized = normalizeCredentialOrigin(credentialOrigin);
+            // Keep what the owner typed and say what is wrong.
+            if ('error' in normalized) return setCredentialError(normalized.error);
+            setCredentialError(null);
+            onChange?.({
+              type: 'remote-site-credential-add',
+              origin: normalized.origin,
+              durationMinutes:
+                credentialDays === 'permanent' ? null : Number(credentialDays) * 24 * 60,
+            });
+            setCredentialOrigin('');
+          }}
+        >
+          <label className="form-field" htmlFor="site-credential-origin">
+            <span>{t('siteAccessOrigin')}</span>
+            <input
+              id="site-credential-origin"
+              className="input"
+              type="text"
+              value={credentialOrigin}
+              onChange={(event) => {
+                setCredentialOrigin(event.target.value);
+                setCredentialError(null);
+              }}
+              aria-invalid={credentialError ? true : undefined}
+              aria-describedby={credentialError ? 'site-credential-origin-error' : undefined}
+              placeholder="https://example.com"
+              autoComplete="off"
+              spellCheck={false}
+              required
+              disabled={disabled}
+            />
+          </label>
+          {credentialError && (
+            <p id="site-credential-origin-error" className="settings-hint" role="alert">
+              {t(credentialError)}
+            </p>
+          )}
+          <label className="form-field" htmlFor="site-credential-duration">
+            <span>{t('siteAccessDuration')}</span>
+            <select
+              id="site-credential-duration"
+              className="select"
+              value={credentialDays}
+              disabled={disabled}
+              onChange={(event) => setCredentialDays(event.target.value)}
+            >
+              <option value="1">{t('siteAccess1Day')}</option>
+              <option value="7">{t('siteAccess7Days')}</option>
+              <option value="30">{t('siteAccess30Days')}</option>
+              <option value="permanent">{t('currentSiteLongTerm')}</option>
+            </select>
+          </label>
+          <button
+            className="btn btn-primary save-button"
+            type="submit"
+            disabled={disabled || !credentialOrigin.trim()}
+          >
+            {t('siteCredentialAdd')}
+          </button>
+        </form>
+        <div className="site-access-grants-body">
+          {!credentials.length && <p className="settings-hint">{t('siteCredentialsEmpty')}</p>}
+          {credentials.map((entry) => (
+            <div key={entry.id} className="site-access-grant settings-row">
+              <div className="settings-copy">
+                <div className="site-access-origin">{entry.origin}</div>
+                <p className="settings-hint">
+                  {t('siteAccessExactOrigin')}
+                  {' · '}
+                  {entry.expiresAt === null ? (
+                    t('siteCredentialNoExpiry')
+                  ) : (
+                    <>
+                      {entry.expiresAt <= now ? t('siteAccessExpired') : t('siteAccessExpires')}{' '}
+                      <time dateTime={new Date(entry.expiresAt).toISOString()}>
+                        {time(entry.expiresAt)}
+                      </time>
+                    </>
+                  )}
+                </p>
+              </div>
+              <button
+                className="btn btn-ghost site-access-revoke"
+                type="button"
+                disabled={disabled}
+                aria-label={t('siteCredentialRevokeOrigin', { origin: entry.origin })}
+                onClick={() => onChange?.({ type: 'remote-site-credential-revoke', id: entry.id })}
               >
                 {t('siteAccessRevoke')}
               </button>

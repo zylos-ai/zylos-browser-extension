@@ -36,7 +36,13 @@ vi.mock('../../utils/browser-round', () => ({
     const results = [];
     for (const action of actions) {
       active();
-      results.push(await call(action.method, action.params, id, action.timeoutMs));
+      try {
+        results.push(await call(action.method, action.params, id, action.timeoutMs));
+      } catch (error: any) {
+        // Like the real round: a refused field is a result, not a lost round.
+        if (error?.code !== 'SENSITIVE_INPUT') throw error;
+        results.push({ method: action.method, status: 'error', error: { code: error.code } });
+      }
     }
     active();
     return {
@@ -289,7 +295,7 @@ describe('decision transport background', () => {
       mode: 'denied',
     });
     expect(JSON.stringify(site.value)).not.toContain('private');
-    const target = site.value!.target;
+    const target = site.value!.target as { origin: string };
     expect(
       (
         await ask({
@@ -317,7 +323,135 @@ describe('decision transport background', () => {
     expect(storage.siteAccess).toMatchObject({
       grants: [{ origin: 'https://example.com:8443', mode: 'denied' }],
     });
+    // The site rule no longer carries password/key/OTP permission.
+    expect(
+      remoteRequestSchema.safeParse({
+        type: 'remote-current-site-grant',
+        target,
+        mode: 'interactive',
+        durationMinutes: 1440,
+        allowSensitive: true,
+      }).success,
+    ).toBe(false);
+    // Credential entry is a separate exact-origin permission: ≤30 days or long-term (null).
+    expect(
+      remoteRequestSchema.safeParse({
+        type: 'remote-site-credential-grant',
+        target,
+        origin: target.origin,
+        durationMinutes: null,
+      }).success,
+    ).toBe(true);
+    for (const malformed of [
+      { origin: target.origin },
+      { origin: target.origin, durationMinutes: 43201 },
+      { origin: 'https://example.com:8443/billing', durationMinutes: 1440 },
+    ])
+      expect(
+        remoteRequestSchema.safeParse({
+          type: 'remote-site-credential-grant',
+          target,
+          ...malformed,
+        }).success,
+      ).toBe(false);
+    for (const invalid of [
+      { origin: 'https://other.example', durationMinutes: 1440 },
+      { origin: 'https://example.com', durationMinutes: 1440 },
+    ])
+      expect((await ask({ type: 'remote-site-credential-grant', target, ...invalid })).ok).toBe(
+        false,
+      );
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-grant',
+          target,
+          origin: target.origin,
+          durationMinutes: 10080,
+        })
+      ).ok,
+    ).toBe(true);
+    // The site rule is untouched: still denied, so the permission has no effect yet.
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe('denied');
+    expect(storage.siteAccess).toMatchObject({
+      grants: [{ origin: 'https://example.com:8443', mode: 'denied' }],
+      credentials: [{ origin: 'https://example.com:8443' }],
+    });
+    expect((storage.siteAccess as any).grants[0]).not.toHaveProperty('allowOtp');
+    const [entry] = (storage.siteAccess as any).credentials;
+    expect(entry.expiresAt - entry.createdAt).toBe(10080 * 60_000);
     expect(executor.execute).not.toHaveBeenCalled();
+  });
+
+  it('stops the task when a current-site grant shortens a rule or narrows the origin root', async () => {
+    await bootConnected();
+    // The default billing rule denies this page while the origin root is interactive.
+    const url = 'https://example.com/billing';
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 3, windowId: 1, url } as chrome.tabs.Tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({ documentId: 'doc', url } as any);
+    const site = await ask({ type: 'remote-current-site', windowId: 1 });
+    expect(site.value?.mode).toBe('denied');
+    const target = site.value!.target;
+    const save = async (mode: string, durationMinutes: number | null) => {
+      executor.release.mockClear();
+      expect(
+        (await ask({ type: 'remote-current-site-grant', target, mode, durationMinutes })).ok,
+      ).toBe(true);
+      return executor.release.mock.calls.length > 0;
+    };
+    // Read-only widens the page but narrows the interactive origin root.
+    expect(await save('read-only', 1440)).toBe(true);
+    // Longer or equal expiry widens; a shorter one cuts the current rule short.
+    expect(await save('read-only', 10080)).toBe(false);
+    expect(await save('read-only', 10080)).toBe(false);
+    expect(await save('read-only', 1440)).toBe(true);
+    // Permanent never shortens; an expiring rule replacing a permanent one does.
+    expect(await save('read-only', null)).toBe(false);
+    expect(await save('interactive', 43200)).toBe(true);
+    expect(await save('interactive', null)).toBe(false);
+    expect(await save('read-only', null)).toBe(true);
+  });
+
+  it('loads a legacy OTP rule and treats replacing it from the sidebar as narrowing', async () => {
+    const now = Date.now();
+    storage.siteAccess = {
+      binding: 'wss://agent.example/browser-remote/ext|abababababab',
+      audit: [],
+      grants: [
+        {
+          id: crypto.randomUUID(),
+          origin: 'https://example.com',
+          mode: 'interactive',
+          createdAt: now - 1000,
+          expiresAt: now + 86400_000,
+          allowOtp: true,
+        },
+      ],
+    };
+    await bootConnected();
+    expect(((await state()).siteAccess as any).grants).toMatchObject([{ allowOtp: true }]);
+    const url = 'https://example.com/verify';
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 3, windowId: 1, url } as chrome.tabs.Tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({ documentId: 'doc', url } as any);
+    const target = (await ask({ type: 'remote-current-site', windowId: 1 })).value!.target;
+    executor.release.mockClear();
+    expect(
+      (
+        await ask({
+          type: 'remote-current-site-grant',
+          target,
+          mode: 'interactive',
+          durationMinutes: 43200,
+        })
+      ).ok,
+    ).toBe(true);
+    // Longer interactive access, but the legacy OTP permission is dropped.
+    expect(executor.release).toHaveBeenCalledWith(true, false, 'consent_changed');
+    expect(((await state()).siteAccess as any).grants[0]).not.toHaveProperty('allowOtp');
   });
 
   it('refuses a current-site change when cleanup lands on another document', async () => {
@@ -331,6 +465,13 @@ describe('decision transport background', () => {
       url,
     } as any);
     const site = await ask({ type: 'remote-current-site', windowId: 1 });
+    // Widening skips cleanup; narrowing an existing grant runs it.
+    await ask({
+      type: 'remote-current-site-grant',
+      target: site.value!.target,
+      mode: 'interactive',
+      durationMinutes: 1440,
+    });
     executor.release.mockImplementationOnce(async () => {
       vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
         documentId: 'replacement-doc',
@@ -341,11 +482,13 @@ describe('decision transport background', () => {
       await ask({
         type: 'remote-current-site-grant',
         target: site.value!.target,
-        mode: 'interactive',
+        mode: 'read-only',
         durationMinutes: 1440,
       }),
     ).toMatchObject({ ok: false, error: 'ui.error.currentSiteChanged' });
-    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe('denied');
+    expect((await ask({ type: 'remote-current-site', windowId: 1 })).value?.mode).toBe(
+      'interactive',
+    );
   });
 
   it('re-arms a thirty-day rule without early release and never schedules permanent expiry', async () => {
@@ -464,49 +607,32 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).grants[0].expiresAt).toBeLessThan(Date.now());
   });
 
-  it('accepts owner OTP delegation only from the panel and only on expiring interactive rules', async () => {
+  it('no longer accepts OTP/password flags on site rules and keeps credential entry panel-only', async () => {
     const ws = await bootConnected();
-    const grant = await ask({
-      type: 'remote-site-access-grant',
-      origin: 'https://example.com',
-      mode: 'interactive',
-      durationMinutes: 1440,
-      allowOtp: true,
-    });
-    expect(grant.ok).toBe(true);
-    expect((grant.value!.siteAccess as any).grants).toMatchObject([
-      { origin: 'https://example.com', mode: 'interactive', allowOtp: true },
-    ]);
-    for (const invalid of [
-      { mode: 'interactive', durationMinutes: null },
-      { mode: 'read-only', durationMinutes: 1440 },
-    ]) {
-      const rejected = await ask({
-        type: 'remote-site-access-grant',
-        origin: 'https://other.example',
-        allowOtp: true,
-        ...invalid,
+    for (const flag of [{ allowOtp: true }, { allowPassword: true }])
+      expect(
+        remoteRequestSchema.safeParse({
+          type: 'remote-site-access-grant',
+          origin: 'https://example.com',
+          mode: 'interactive',
+          durationMinutes: 1440,
+          ...flag,
+        }).success,
+      ).toBe(false);
+    expect(((await state()).siteAccess as any).grants).toHaveLength(0);
+    for (const [id, method, params] of [
+      [971, 'remote-site-credential-grant', { origin: 'https://example.com', durationMinutes: 60 }],
+      [972, 'remote-site-credential-revoke', { id: crypto.randomUUID() }],
+      [973, 'remote-site-credential-add', { origin: 'https://example.com', durationMinutes: 60 }],
+    ] as const) {
+      ws.receive({ type: 'req', id, method, params });
+      await flush();
+      expect(ws.frames.findLast((frame) => frame.id === id)).toMatchObject({
+        type: 'error',
+        code: 'UNKNOWN_METHOD',
       });
-      expect(rejected.ok).toBe(false);
     }
-    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
-    ws.receive({
-      type: 'req',
-      id: 971,
-      method: 'remote-site-access-grant',
-      params: {
-        origin: 'https://other.example',
-        mode: 'interactive',
-        durationMinutes: 60,
-        allowOtp: true,
-      },
-    });
-    await flush();
-    expect(ws.frames.findLast((frame) => frame.id === 971)).toMatchObject({
-      type: 'error',
-      code: 'UNKNOWN_METHOD',
-    });
-    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
   });
 
   it('revokes site permissions before a recipient change and retains them for unchanged settings', async () => {
@@ -1850,6 +1976,58 @@ describe('decision transport background', () => {
     await flush();
     expect(ws.frames.filter((frame) => frame.type === 'agent-turn-end')).toHaveLength(1);
   });
+  it('redacts owner-allowed passwords and codes from detailed logs and action errors (#68)', async () => {
+    const { rememberPasswordSecret, rememberOtpSecret, clearPasswordSecrets, clearOtpSecrets } =
+      await import('../../utils/otp-secrets');
+    rememberPasswordSecret('PW-SECRET-68');
+    rememberOtpSecret('428913');
+    try {
+      const ws = await bootConnected();
+      await ask({ type: 'remote-detailed-set-enabled', enabled: true });
+      const token = ((await state()).detailedDiagnostics as { consent: string }).consent;
+      await ask({
+        type: 'remote-detailed-event',
+        consent: token,
+        event: {
+          kind: 'console',
+          level: 'error',
+          at: Date.now(),
+          text: 'typed PW-SECRET-68 and 428913',
+          truncated: false,
+        },
+      });
+      const first = JSON.stringify(
+        (await ask({ type: 'remote-detailed-preview', consent: token })).value,
+      );
+      expect(first).toContain('typed');
+      expect(first).not.toContain('PW-SECRET-68');
+      expect(first).not.toContain('428913');
+      const request = await selectPage(ws);
+      executor.execute.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('page said PW-SECRET-68 / 428913'), {
+          code: 'ELEMENT_ERROR',
+        });
+      });
+      await respond(ws, request, {
+        kind: 'actions',
+        actions: [{ method: 'click', params: { ref: 'e1' } }],
+      });
+      await flush();
+      const later = (await state()).detailedDiagnostics as any;
+      const reply = await ask({
+        type: 'remote-detailed-preview',
+        consent: later.exportConsent ?? later.consent,
+      });
+      const preview = JSON.stringify(reply.value ?? reply);
+      expect(preview).toContain('page said');
+      expect(preview).not.toContain('PW-SECRET-68');
+      expect(preview).not.toContain('428913');
+    } finally {
+      clearPasswordSecrets();
+      clearOtpSecrets();
+    }
+  });
+
   it('detailed logs stay local, require separate consent and purge on recipient changes', async () => {
     const ws = await bootConnected();
     expect((await state()).detailedDiagnostics).toMatchObject({ enabled: false });
@@ -1989,6 +2167,241 @@ describe('decision transport background', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(['disconnected', 'reconnecting']).toContain((await state()).recovery);
   });
+  async function refusedField(frameUrl?: string, before?: () => Promise<void>, targetField = true) {
+    const ws = await bootConnected();
+    await before?.();
+    const request = await selectPage(ws);
+    const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
+    executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+      documentId: 'doc-1',
+      url: tab.url,
+    } as any);
+    executor.execute.mockImplementationOnce(async () => {
+      const error = Object.assign(new Error('Password fields are handled by the user'), {
+        code: 'SENSITIVE_INPUT',
+      });
+      if (frameUrl) Object.defineProperty(error, 'frameUrl', { value: frameUrl });
+      Object.defineProperty(error, 'targetField', { value: targetField });
+      throw error;
+    });
+    await respond(ws, request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: 'e1', text: 'secret' } }],
+    });
+    await flush();
+    return ws;
+  }
+
+  it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {
+    // e.g. Tab while a third-party frame holds focus on its own password field.
+    const ws = await refusedField('https://third-party.example/frame', undefined, false);
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+    const refused = ws.last('agent-request')! as any;
+    expect(JSON.stringify(refused.execution.results)).toContain('SENSITIVE_INPUT');
+    expect(JSON.stringify(refused.execution.results)).not.toContain('owner-permission');
+  });
+
+  it('offers a separate credential-entry grant after a refused field; granting keeps the task (#68)', async () => {
+    await refusedField();
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    expect(suggestion).toMatchObject({
+      target: { origin: 'https://example.com', documentId: 'doc-1' },
+      mode: 'interactive',
+      sensitive: true,
+    });
+    expect(suggestion).not.toHaveProperty('credentialOrigin');
+    // Only the owner's click in the extension UI grants it.
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
+    executor.release.mockClear();
+    const granted = await ask({
+      type: 'remote-site-credential-grant',
+      target: suggestion.target,
+      origin: suggestion.target.origin,
+      durationMinutes: 1440,
+    });
+    expect(granted.ok).toBe(true);
+    // Widening keeps the running task so the Agent can retry the fill.
+    expect(executor.release).not.toHaveBeenCalled();
+    const access = (await state()).siteAccess as any;
+    expect(access.credentials).toMatchObject([{ origin: 'https://example.com' }]);
+    // The site rule is not created or changed by the credential grant.
+    expect(access.grants).toHaveLength(0);
+    // Revoking narrows access and stops the task first.
+    const revoked = await ask({
+      type: 'remote-site-credential-revoke',
+      id: access.credentials[0].id,
+    });
+    expect(revoked.ok).toBe(true);
+    expect(executor.release).toHaveBeenCalledWith(true, false, 'consent_changed');
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
+    expect(((await state()).siteAccess as any).audit.map((event: any) => event.action)).toEqual(
+      expect.arrayContaining(['grant-credential', 'revoke-credential']),
+    );
+  });
+
+  it('tells the Agent about the prompt and the owner answer in the next execution results (#68)', async () => {
+    const ws = await refusedField();
+    const owner = (request: any) =>
+      (request.execution.results as any[]).filter((r) => r.method === 'owner-permission');
+    const refused = ws.last('agent-request')! as any;
+    expect(JSON.stringify(refused.execution.results)).toContain('SENSITIVE_INPUT');
+    expect(owner(refused)).toMatchObject([
+      { status: 'requested', permission: 'credential-entry', origin: 'https://example.com' },
+    ]);
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    executor.release.mockClear();
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-grant',
+          target: suggestion.target,
+          origin: 'https://example.com',
+          durationMinutes: null,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(executor.release).not.toHaveBeenCalled();
+    expect(((await state()).siteAccess as any).credentials).toMatchObject([
+      { origin: 'https://example.com', expiresAt: null },
+    ]);
+    // Nothing is pushed by itself; it rides on the next round's results, once.
+    await respond(
+      ws,
+      refused,
+      { kind: 'actions', actions: [{ method: 'find', params: { selector: 'input' } }] },
+      2,
+    );
+    const next = ws.last('agent-request')! as any;
+    expect(next.id).not.toBe(refused.id);
+    expect(owner(next)).toMatchObject([{ status: 'allowed', origin: 'https://example.com' }]);
+    expect(owner(next)[0].note).toContain('until revoked');
+    expect(next.execution.results.at(-1)).toEqual({ ran: 'find' });
+    expect(next.execution.instructions).toContain('https://example.com');
+  });
+
+  it('"don\'t allow" clears only the prompt: no grant, no release, the Agent is told (#68)', async () => {
+    const ws = await refusedField();
+    const refused = ws.last('agent-request')! as any;
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    executor.release.mockClear();
+    // Another page's dismissal does nothing.
+    await ask({
+      type: 'remote-site-credential-dismiss',
+      target: { ...suggestion.target, documentId: 'other' },
+    });
+    expect((await state()).siteAccessSuggestion).toEqual(suggestion);
+    const dismissed = await ask({
+      type: 'remote-site-credential-dismiss',
+      target: suggestion.target,
+    });
+    expect(dismissed.ok).toBe(true);
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+    expect(executor.release).not.toHaveBeenCalled();
+    expect((await state()).loopActive).toBe(true);
+    const access = (await state()).siteAccess as any;
+    expect(access.credentials).toHaveLength(0);
+    expect(access.grants).toHaveLength(0);
+    await respond(
+      ws,
+      refused,
+      { kind: 'actions', actions: [{ method: 'find', params: { selector: 'input' } }] },
+      2,
+    );
+    const next = ws.last('agent-request')! as any;
+    expect(next.execution.results).toEqual([
+      expect.objectContaining({
+        method: 'owner-permission',
+        status: 'declined',
+        origin: 'https://example.com',
+      }),
+      { ran: 'find' },
+    ]);
+  });
+
+  it('settings page adds a 30-day credential entry for an exact origin only (#68)', async () => {
+    await bootConnected();
+    executor.release.mockClear();
+    // Invalid requests are rejected by the panel schema before reaching the handler.
+    for (const [origin, durationMinutes] of [
+      ['https://example.com/login', 43200],
+      ['*.example.com', 43200],
+      ['example.com', 43200],
+      ['https://example.com', 43201],
+    ] as const)
+      expect(
+        remoteRequestSchema.safeParse({
+          type: 'remote-site-credential-add',
+          origin,
+          durationMinutes,
+        }).success,
+      ).toBe(false);
+    const added = await ask({
+      type: 'remote-site-credential-add',
+      origin: 'https://example.com',
+      durationMinutes: 43200,
+    });
+    expect(added.ok).toBe(true);
+    expect(executor.release).not.toHaveBeenCalled();
+    const access = (await state()).siteAccess as any;
+    expect(access.grants).toHaveLength(0);
+    expect(access.credentials).toHaveLength(1);
+    expect(access.credentials[0]).toMatchObject({ origin: 'https://example.com' });
+    expect(access.credentials[0].expiresAt - access.credentials[0].createdAt).toBe(43200 * 60_000);
+  });
+
+  it('targets the refusing frame origin when an embedded frame refused the field (#68)', async () => {
+    await refusedField('https://login.widget.example:8443/embed?session=private');
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    expect(suggestion).toMatchObject({
+      target: { origin: 'https://example.com' },
+      sensitive: true,
+      credentialOrigin: 'https://login.widget.example:8443',
+    });
+    expect(JSON.stringify(suggestion)).not.toContain('private');
+    // An origin that is neither the page nor the refused frame is refused.
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-grant',
+          target: suggestion.target,
+          origin: 'https://login.widget.example',
+          durationMinutes: 1440,
+        })
+      ).ok,
+    ).toBe(false);
+    executor.release.mockClear();
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-grant',
+          target: suggestion.target,
+          origin: suggestion.credentialOrigin,
+          durationMinutes: 10080,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(executor.release).not.toHaveBeenCalled();
+    expect(((await state()).siteAccess as any).credentials).toMatchObject([
+      { origin: 'https://login.widget.example:8443' },
+    ]);
+  });
+
+  it('does not suggest credential entry for a refusing frame on a denied origin', async () => {
+    await refusedField('https://evil.example/embed', async () => {
+      await ask({
+        type: 'remote-site-access-grant',
+        origin: 'https://evil.example',
+        mode: 'denied',
+        durationMinutes: null,
+      });
+    });
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+  });
+
   it('retains a started operation result, queues its next request and never repeats a decision', async () => {
     const ws = await bootConnected(false, false, true, true);
     const request = await selectPage(ws);

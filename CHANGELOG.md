@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+### Added
+
+- Let the owner allow the Agent to fill passwords, keys and one-time codes
+  (#68). This is a credential-entry permission for one exact origin, separate
+  from site rules and with its own expiry (1 day, 7 days, 30 days or
+  long-term). It takes effect only while that origin's site rule allows
+  actions; domain and pattern rules cannot grant it. Revoking a custom site
+  rule falls back to the default rule, which usually allows actions, so the
+  permission keeps working; a read-only rule pauses it (the sidebar marks it
+  "site is read-only, not in effect") and a blocked rule refuses it. Revoke the
+  credential-entry permission itself to stop password filling. Off by default and settable only from the
+  extension UI (sidebar request card, current-site bar, settings page). The
+  separate OTP checkbox on rules is gone; earlier OTP-only rules keep working
+  as saved. Secrets are written into the authorized field after the same
+  last-moment check as ordinary typing. Read-back values stay masked, key
+  presses into these fields stay refused, and entered values are kept only in
+  worker memory for ten minutes to redact detailed diagnostics. The Agent
+  instructions name the allowed origins; elsewhere these fields still return
+  `SENSITIVE_INPUT`.
+- When a task's fill/type is refused on a password, key or one-time-code
+  field, the sidebar shows a compact request card for the refused frame's exact
+  origin: "Allow 1 day", "7 days", "Long-term" or "Don't allow" (#68). Nothing
+  is granted until the owner clicks. The Agent learns the decision in its next
+  result. Blocked and read-only refusals keep the existing quick Allow-actions
+  grant.
+- A × on the sidebar's current-site permission bar hides it; the "Show current
+  site permissions in the sidebar" preference brings it back. Prompts a task
+  needs (refused fields, blocked or read-only sites) still appear while
+  hidden.
+
+### Changed
+
+- The "Allow actions" hint no longer claims password and verification-code
+  protections always apply.
+
 ## [0.20.2] - 2026-12-09
 
 ### Added
