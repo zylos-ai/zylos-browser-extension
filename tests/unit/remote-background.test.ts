@@ -509,6 +509,59 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).grants).toHaveLength(1);
   });
 
+  it('accepts owner password delegation only from the panel and only on expiring interactive exact origins', async () => {
+    const ws = await bootConnected();
+    const grant = await ask({
+      type: 'remote-site-access-grant',
+      origin: 'https://example.com',
+      mode: 'interactive',
+      durationMinutes: 1440,
+      allowPassword: true,
+    });
+    expect(grant.ok).toBe(true);
+    expect((grant.value!.siteAccess as any).grants).toMatchObject([
+      { origin: 'https://example.com', mode: 'interactive', allowPassword: true },
+    ]);
+    expect((grant.value!.siteAccess as any).grants[0]).not.toHaveProperty('allowOtp');
+    for (const invalid of [
+      { mode: 'interactive', durationMinutes: null },
+      { mode: 'read-only', durationMinutes: 1440 },
+      { mode: 'denied', durationMinutes: 1440 },
+      {
+        mode: 'interactive',
+        durationMinutes: 1440,
+        origin: '*.other.example',
+        matchType: 'domain',
+      },
+    ]) {
+      const rejected = await ask({
+        type: 'remote-site-access-grant',
+        origin: 'https://other.example',
+        allowPassword: true,
+        ...invalid,
+      });
+      expect(rejected.ok).toBe(false);
+    }
+    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
+    ws.receive({
+      type: 'req',
+      id: 972,
+      method: 'remote-site-access-grant',
+      params: {
+        origin: 'https://other.example',
+        mode: 'interactive',
+        durationMinutes: 60,
+        allowPassword: true,
+      },
+    });
+    await flush();
+    expect(ws.frames.findLast((frame) => frame.id === 972)).toMatchObject({
+      type: 'error',
+      code: 'UNKNOWN_METHOD',
+    });
+    expect(((await state()).siteAccess as any).grants).toHaveLength(1);
+  });
+
   it('revokes site permissions before a recipient change and retains them for unchanged settings', async () => {
     await bootConnected();
     await ask({

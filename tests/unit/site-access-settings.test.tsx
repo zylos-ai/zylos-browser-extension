@@ -343,3 +343,57 @@ it('offers owner OTP delegation only for expiring interactive rules and shows it
     'siteAccessOtpAllowed',
   );
 });
+
+it('offers owner password delegation only for expiring interactive exact-origin rules', async () => {
+  await render();
+  await setValue('#site-access-origin', 'https://accounts.example');
+  expect(container.querySelector('#site-access-allow-password')).toBeNull();
+  await setValue('#site-access-mode', 'interactive');
+  const box = container.querySelector<HTMLInputElement>('#site-access-allow-password')!;
+  expect(box.checked).toBe(false);
+  expect(container.querySelector<HTMLInputElement>('#site-access-allow-otp')!.checked).toBe(false);
+  expect(container.textContent).toContain('siteAccessAllowPasswordHint');
+  await setValue('#site-access-duration', 'permanent');
+  await act(async () => box.click());
+  const durations = [...container.querySelectorAll('#site-access-duration option')].map(
+    (option) => (option as HTMLOptionElement).value,
+  );
+  expect(durations).toEqual(['1', '7', '30']);
+  expect(container.querySelector<HTMLSelectElement>('#site-access-duration')!.value).toBe('30');
+  await submit();
+  expect(change).toHaveBeenCalledExactlyOnceWith({
+    type: 'remote-site-access-grant',
+    origin: 'https://accounts.example',
+    matchType: 'origin',
+    mode: 'interactive',
+    durationMinutes: 43200,
+    allowPassword: true,
+  });
+  change.mockClear();
+  // Domain rules never carry the password flag.
+  await setValue('#site-access-match-type', 'domain');
+  expect(container.querySelector('#site-access-allow-password')).toBeNull();
+  await setValue('#site-access-origin', '*.accounts.example');
+  await submit();
+  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowPassword');
+  change.mockClear();
+  await setValue('#site-access-match-type', 'origin');
+  await setValue('#site-access-origin', 'https://accounts.example');
+  await setValue('#site-access-mode', 'read-only');
+  await submit();
+  expect(change.mock.calls[0]![0]).not.toHaveProperty('allowPassword');
+  state.siteAccess!.grants = [
+    {
+      id: 'pw',
+      origin: 'https://accounts.example',
+      mode: 'interactive',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 86400_000,
+      allowPassword: true,
+    },
+  ];
+  await render();
+  const row = container.querySelector('.site-access-grant')!.textContent;
+  expect(row).toContain('siteAccessPasswordAllowed');
+  expect(row).not.toContain('siteAccessOtpAllowed');
+});

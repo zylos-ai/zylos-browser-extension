@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- Let the owner allow the Agent to fill password and key fields per site
+  (#68). A new "Allow the Agent to fill password and key fields" option on
+  expiring "Allow actions" rules for an exact site address, separate from the
+  OTP option. Off by default and settable only from the extension panel; it
+  ends with the rule. Read-back values stay masked, key presses into password
+  fields stay refused, and entered values are kept only in worker memory for
+  ten minutes to redact detailed diagnostics. The Agent instructions name the
+  allowed sites; elsewhere password fields still return `SENSITIVE_INPUT`.
+
 ## [0.20.2] - 2026-12-09
 
 ### Added

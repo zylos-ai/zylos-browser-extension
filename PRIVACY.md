@@ -74,8 +74,8 @@ through the usual task observations. Only the local panel can change permissions
 An expiring interactive rule can optionally let the Agent fill one-time-code
 (OTP) fields on that site. It is off by default and only the local panel can turn
 it on; the Agent, Relay and webpages cannot. The extension checks it for the
-field's own frame on every input step. Password fields always remain user-only,
-and the Agent still cannot use key presses in OTP fields. Field values stay
+field's own frame on every input step. Password fields are not affected by this
+option, and the Agent still cannot use key presses in OTP fields. Field values stay
 redacted in page observations. A code the Agent enters is kept only in worker
 memory for up to ten minutes so detailed diagnostics can redact it; it is never
 stored. The access history records an `otp-fill` entry with the origin only.
@@ -84,6 +84,20 @@ placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and
 similar words only exclude the generic "code" rule; image captcha fields are
 not OTP fields, but SMS/phone captcha fields are. This detection is heuristic.
+
+A separate option on an expiring interactive rule for an exact site address
+(not a domain or pattern rule) can let the Agent fill password and key fields
+(`input[type=password]`) on that site (#68). It is independent of the OTP
+option, off by default, and only the local panel can turn it on; the Agent,
+Relay and webpages cannot. It ends when the rule expires, is replaced or is
+revoked; read-only and blocked rules never allow it. The extension checks it for
+the field's own frame on every input step, and the Agent still cannot use key
+presses in password fields. Field values stay redacted in page observations. A
+password the Agent enters is kept only in worker memory for up to ten minutes so
+detailed diagnostics can redact it; it is never stored. The access history
+records a `password-fill` entry with the origin only. A field a page has switched
+from `type=password` to plain text (for example with a "show password" button)
+is not recognized as a password field.
 
 The extension keeps at most 200 permission/access records for seven days in
 local extension storage. They contain the exact origin (scheme, host and port),

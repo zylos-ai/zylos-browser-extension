@@ -9,7 +9,7 @@ import {
 } from './tool-catalog';
 import instructions from '../agent/decision-guide.md?raw';
 import { withSensitiveInputRule } from './otp-instructions';
-import { otpEntrySites } from './site-access';
+import { otpEntrySites, passwordEntrySites } from './site-access';
 import readingInstructions from '../agent/reading-guide.md?raw';
 import progressInstructions from '../agent/progress-guide.md?raw';
 import { ResearchLedger } from './research-ledger';
@@ -219,7 +219,7 @@ type Turn = {
   ending?: boolean;
   mode: BrowserMode;
   sentMode?: BrowserMode;
-  // Live owner OTP site rules last described to the Agent (#54).
+  // Live owner OTP/password site rules last described to the Agent (#54, #68).
   sentOtpSites?: string;
   research: ResearchLedger;
   last?: RoundResult;
@@ -608,8 +608,9 @@ export class BrowserLoop {
     }
     const { removalReceipt, ...recoveryDescriptor } = turn.recovery ?? {};
     const otpSites = otpEntrySites();
-    const otpKey = otpSites.join('\n');
-    // Owner OTP rule changes mid-task resend the interactive instructions.
+    const passwordSites = passwordEntrySites();
+    const otpKey = otpSites.join('\n') + '\0' + passwordSites.join('\n');
+    // Owner OTP/password rule changes mid-task resend the interactive instructions.
     const otpChanged = turn.mode === 'operating' && turn.sentOtpSites !== otpKey;
     const execution: AgentRequest['execution'] = {
       protocol: 'browser-decision-v1',
@@ -622,7 +623,7 @@ export class BrowserLoop {
                 ? 'Control is suspended; cause is unknown. Choose one recover-control with the supplied recoveryId before expiresAt, inspect-recovery-frames if advertised, or done/blocked. Inspection returns fixed candidate IDs without contents and does not change the deadline or remove anything. You may explicitly select inspected foreign extension iframe IDs in recover-control; removal can disrupt that extension UI and is not proof of causation. Omit selection for reattachment without removal; while a foreign extension iframe remains embedded, Chrome refuses that reattachment and the extension asks again under a new recoveryId. Recovery returns fresh evidence and never repeats input; uncertain previous actions may have happened. Never send ordinary actions or reuse old refs. One attempt for this disconnect, at most 3 per task and 2 within 30 seconds; expiry/failure ends this task.'
                 : turn.mode === 'reading'
                   ? readingInstructions
-                  : withSensitiveInputRule(instructions, otpSites)) +
+                  : withSensitiveInputRule(instructions, otpSites, passwordSites)) +
               '\n\n' +
               progressInstructions,
             // Use the complete shared reference: descriptions alone omit the

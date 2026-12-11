@@ -53,6 +53,8 @@ export const siteGrantSchema = z
     expiresAt: timestamp.nullable(),
     // Owner-only delegation of one-time-code entry (#54). Never set by default rules.
     allowOtp: z.literal(true).optional(),
+    // Owner-only delegation of password/key field entry (#68). Exact origins only.
+    allowPassword: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -65,6 +67,14 @@ export const siteGrantSchema = z
   .refine(
     (grant) => !grant.allowOtp || (grant.mode === 'interactive' && grant.expiresAt !== null),
     'One-time code entry requires an expiring interactive rule',
+  )
+  .refine(
+    (grant) =>
+      !grant.allowPassword ||
+      (grant.mode === 'interactive' &&
+        grant.expiresAt !== null &&
+        (grant.matchType || 'origin') === 'origin'),
+    'Password entry requires an expiring interactive exact-origin rule',
   );
 export const siteAccessEventSchema = z
   .object({
@@ -263,6 +273,7 @@ export function grantSiteAccess(
   matchType: SiteMatchType = 'origin',
   allowOtp = false,
   assertTarget?: () => Promise<void>,
+  allowPassword = false,
 ): Promise<void> {
   const epoch = generation;
   return serial(async () => {
@@ -275,6 +286,12 @@ export function grantSiteAccess(
     z.boolean().parse(allowOtp);
     if (allowOtp && (mode !== 'interactive' || durationMinutes === null))
       fail('SITE_OTP_REQUIRES_EXPIRING_INTERACTIVE');
+    z.boolean().parse(allowPassword);
+    if (
+      allowPassword &&
+      (mode !== 'interactive' || durationMinutes === null || matchType !== 'origin')
+    )
+      fail('SITE_PASSWORD_REQUIRES_EXPIRING_INTERACTIVE_ORIGIN');
     const now = Date.now();
     const grant = siteGrantSchema.parse({
       id: crypto.randomUUID(),
@@ -284,6 +301,7 @@ export function grantSiteAccess(
       createdAt: now,
       expiresAt: durationMinutes === null ? null : now + durationMinutes * 60_000,
       ...(allowOtp ? { allowOtp: true } : {}),
+      ...(allowPassword ? { allowPassword: true } : {}),
     });
     const next = [
       ...grants.filter(
@@ -301,7 +319,14 @@ export function grantSiteAccess(
             id: crypto.randomUUID(),
             at: now,
             origin,
-            action: allowOtp ? 'grant-otp' : 'grant',
+            action:
+              allowOtp && allowPassword
+                ? 'grant-otp-password'
+                : allowOtp
+                  ? 'grant-otp'
+                  : allowPassword
+                    ? 'grant-password'
+                    : 'grant',
             allowed: mode !== 'denied',
             mode,
             grantId: grant.id,
@@ -368,14 +393,38 @@ export function siteOtpAllowed(url: unknown): boolean {
   return result.mode === 'interactive' && 'grant' in result && result.grant?.allowOtp === true;
 }
 
+/**
+ * Whether the owner allowed Agent password/key field entry for this exact frame
+ * URL (#68). Same rules as siteOtpAllowed, plus the grant must be exact-origin.
+ */
+export function sitePasswordAllowed(url: unknown): boolean {
+  if (recoveryRequired) return false;
+  const result = decision(url);
+  return (
+    result.mode === 'interactive' &&
+    'grant' in result &&
+    result.grant?.allowPassword === true &&
+    (result.grant.matchType || 'origin') === 'origin'
+  );
+}
+
 /** Live site rules that currently allow Agent OTP entry, for the Agent instructions. */
 export function otpEntrySites(): string[] {
+  return entrySites('allowOtp');
+}
+
+/** Live site rules that currently allow Agent password entry (#68). */
+export function passwordEntrySites(): string[] {
+  return entrySites('allowPassword');
+}
+
+function entrySites(flag: 'allowOtp' | 'allowPassword'): string[] {
   if (!initialized || recoveryRequired) return [];
   const now = Date.now();
   return grants
     .filter(
       (grant) =>
-        grant.allowOtp === true &&
+        grant[flag] === true &&
         grant.mode === 'interactive' &&
         grant.createdAt <= now &&
         grant.expiresAt !== null &&

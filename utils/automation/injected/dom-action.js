@@ -1,10 +1,11 @@
 // Runs in the element's own execution context, including iframe and shadow roots.
 // `policy.otp` is computed by the extension from owner-only site rules (#54).
-// Pages and Agents cannot set it; password fields ignore it.
+// `policy.password` likewise comes only from owner-only exact-origin rules (#68).
+// Pages and Agents cannot set either; each applies only to its own field kind.
 function domAction(action, option, policy) {
   const writeError = ({ password, otp }) =>
-    password
-      ? 'Password fields are handled by the user'
+    password && policy?.password !== true
+      ? 'Password fields are handled by the user unless the owner allows Agent password entry for this site in the extension panel'
       : otp && policy?.otp !== true
         ? 'OTP fields are handled by the user unless the owner allows Agent one-time-code entry for this site in the extension panel'
         : '';
@@ -267,8 +268,11 @@ function domAction(action, option, policy) {
     }
     assertEditable();
     if (!active()) throw new Error('Focus changed during input preparation');
-    // Lets the extension redact and audit an owner-allowed one-time code.
-    if (action === 'commit-input') return classifySensitiveField(this).otp ? { otp: true } : null;
+    // Lets the extension redact and audit an owner-allowed one-time code or password.
+    if (action === 'commit-input') {
+      const committed = classifySensitiveField(this);
+      return committed.otp ? { otp: true } : committed.password ? { password: true } : null;
+    }
     const r = this.getBoundingClientRect();
     return {
       x: r.x + Math.min(r.width / 2, 18),

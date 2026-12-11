@@ -76,8 +76,12 @@ export default {
     'Allows reading and actions on this site, including sensitive pages. Password and verification-code protections still apply.',
   siteAccessAllowOtp: 'Let the Agent enter one-time codes (OTP) on this site',
   siteAccessAllowOtpHint:
-    'Off by default. The Agent may fill one-time-code fields only with a code you made available to it, such as in a mailbox you authorized. Password fields always stay with you. OTP rules always expire.',
+    'Off by default. The Agent may fill one-time-code fields only with a code you made available to it, such as in a mailbox you authorized. Password fields have their own option. OTP rules always expire.',
   siteAccessOtpAllowed: 'Agent may enter one-time codes',
+  siteAccessAllowPassword: 'Allow the Agent to fill password and key fields',
+  siteAccessAllowPasswordHint:
+    'Off by default. Only for exact site addresses. The Agent may fill password fields only with a password or key you gave it for the task; entered values stay hidden and are never saved. These rules always expire and end when the rule is revoked.',
+  siteAccessPasswordAllowed: 'Agent may fill passwords',
   siteAccessGrant: 'Add rule',
   siteAccessGrants: 'Custom rules',
   siteAccessEmpty: 'No custom access rules.',

@@ -7,8 +7,9 @@ import {
   recordSiteAccess,
   siteAccessRevision,
   siteOtpAllowed,
+  sitePasswordAllowed,
 } from '../site-access';
-import { rememberOtpSecret } from '../otp-secrets';
+import { rememberOtpSecret, rememberPasswordSecret } from '../otp-secrets';
 import { clickCopy, domAction } from './injected-functions';
 import { looksLikeSecret } from './network-observation';
 import pageQuery from './injected/page-query.js?raw';
@@ -151,6 +152,11 @@ export class PageActions {
       rememberOtpSecret(command.text);
       if (element.frame.url)
         void recordSiteAccess(element.frame.url, 'otp-fill', true).catch(() => {});
+    } else if (committed?.password === true) {
+      // Owner-allowed password/key entry (#68): same handling as an OTP.
+      rememberPasswordSecret(command.text);
+      if (element.frame.url)
+        void recordSiteAccess(element.frame.url, 'password-fill', true).catch(() => {});
     }
     await this.io.send('Input.insertText', { text: command.text });
     return { done: true };
@@ -191,7 +197,12 @@ export class PageActions {
           { value: action },
           { value: option },
           // Evaluated per call for the element's own frame from owner-only rules.
-          { value: { otp: siteOtpAllowed(element.frame.url) } },
+          {
+            value: {
+              otp: siteOtpAllowed(element.frame.url),
+              password: sitePasswordAllowed(element.frame.url),
+            },
+          },
         ],
         returnByValue: true,
       },

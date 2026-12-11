@@ -39,6 +39,11 @@ export function SiteAccessSettings({
   // OTP delegation only applies to expiring interactive rules (#54).
   const otpAvailable = mode === 'interactive';
   const otpSelected = otpAvailable && allowOtp;
+  const [allowPassword, setAllowPassword] = useState(false);
+  // Password delegation: expiring interactive exact-origin rules only (#68).
+  const passwordAvailable = mode === 'interactive' && matchType === 'origin';
+  const passwordSelected = passwordAvailable && allowPassword;
+  const expiringOnly = otpSelected || passwordSelected;
   const [now, setNow] = useState(Date.now);
   const grants = state.siteAccess?.grants ?? [];
   const audit = state.siteAccess?.audit ?? [];
@@ -96,6 +101,7 @@ export function SiteAccessSettings({
                 mode,
                 durationMinutes: duration === 'permanent' ? null : Number(duration) * 24 * 60,
                 ...(otpSelected ? { allowOtp: true } : {}),
+                ...(passwordSelected ? { allowPassword: true } : {}),
               });
             }}
           >
@@ -173,7 +179,7 @@ export function SiteAccessSettings({
                   <option value="1">{t('siteAccess1Day')}</option>
                   <option value="7">{t('siteAccess7Days')}</option>
                   <option value="30">{t('siteAccess30Days')}</option>
-                  {!otpSelected && <option value="permanent">{t('siteAccessPermanent')}</option>}
+                  {!expiringOnly && <option value="permanent">{t('siteAccessPermanent')}</option>}
                 </select>
               </label>
             </div>
@@ -207,6 +213,27 @@ export function SiteAccessSettings({
                 </p>
               </div>
             )}
+            {passwordAvailable && (
+              <div className="site-access-otp site-access-password">
+                <label className="site-access-default-toggle" htmlFor="site-access-allow-password">
+                  <input
+                    id="site-access-allow-password"
+                    type="checkbox"
+                    checked={allowPassword}
+                    disabled={disabled}
+                    aria-describedby="site-access-password-hint"
+                    onChange={(event) => {
+                      setAllowPassword(event.target.checked);
+                      if (event.target.checked && duration === 'permanent') setDuration('30');
+                    }}
+                  />
+                  <span>{t('siteAccessAllowPassword')}</span>
+                </label>
+                <p id="site-access-password-hint" className="settings-hint">
+                  {t('siteAccessAllowPasswordHint')}
+                </p>
+              </div>
+            )}
             <button
               className="btn btn-primary save-button"
               type="submit"
@@ -235,6 +262,14 @@ export function SiteAccessSettings({
                     <>
                       {' · '}
                       <span className="site-access-otp-tag">{t('siteAccessOtpAllowed')}</span>
+                    </>
+                  )}
+                  {grant.allowPassword && (
+                    <>
+                      {' · '}
+                      <span className="site-access-otp-tag site-access-password-tag">
+                        {t('siteAccessPasswordAllowed')}
+                      </span>
                     </>
                   )}
                   {' · '}

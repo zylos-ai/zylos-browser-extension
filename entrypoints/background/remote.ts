@@ -73,7 +73,7 @@ import {
   sameCurrentSite,
   type CurrentSiteTarget,
 } from '../../utils/current-site-access';
-import { otpSecrets } from '../../utils/otp-secrets';
+import { otpSecrets, passwordSecrets } from '../../utils/otp-secrets';
 import {
   initializeSiteAccess,
   siteAccessState,
@@ -364,7 +364,7 @@ export function startRemoteBackground() {
       refreshCdpDiagnostics();
       publish();
     },
-    () => [config.key, ...otpSecrets()],
+    () => [config.key, ...otpSecrets(), ...passwordSecrets()],
   );
   const shareContext = () => ({
     ...detailed.exportContext(),
@@ -421,7 +421,7 @@ export function startRemoteBackground() {
     emit: (lease, event) => {
       detailed.append(lease.token, 'background', event, lease.context);
     },
-    secrets: () => [config.key, ...otpSecrets()],
+    secrets: () => [config.key, ...otpSecrets(), ...passwordSecrets()],
     incident: (context, reason) => {
       incidents?.trigger(context, 'debugger-detach', reason);
     },
@@ -429,7 +429,7 @@ export function startRemoteBackground() {
   installDetailedRuntime(
     (event) => detailed.append(detailed.state().consent, 'background', event, detailedContext()),
     () => detailed.state().enabled,
-    () => [config.key, ...otpSecrets()],
+    () => [config.key, ...otpSecrets(), ...passwordSecrets()],
   );
   const runtimeEpoch = crypto.randomUUID();
   let resumeReady = false;
@@ -955,7 +955,7 @@ export function startRemoteBackground() {
                   kind: 'error',
                   level: 'error',
                   at: Date.now(),
-                  ...serializeDetail([error], [config.key, ...otpSecrets()]),
+                  ...serializeDetail([error], [config.key, ...otpSecrets(), ...passwordSecrets()]),
                 },
                 { task: diagnosticOperation.task, operation: diagnosticOperation.op },
               );
@@ -2213,6 +2213,8 @@ export function startRemoteBackground() {
             m.durationMinutes,
             m.matchType ?? 'origin',
             m.allowOtp === true,
+            undefined,
+            m.allowPassword === true,
           );
           clearPageContexts();
           publish();
