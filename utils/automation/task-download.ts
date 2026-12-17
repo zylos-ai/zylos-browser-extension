@@ -5,7 +5,14 @@ import { looksLikeSecret, pageOrigin } from './network-observation';
 import { siteAccessMode } from '../site-access';
 import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
-import { BoundedSink, ResponseCapture, type CaptureResult, type RawSend } from './response-capture';
+import {
+  BoundedSink,
+  ResponseCapture,
+  UploadSink,
+  type CaptureResult,
+  type RawSend,
+} from './response-capture';
+import { uploadChannel } from '../upload-transport';
 
 // A button may submit a form or start a server-side export whose attachment
 // arrives long after the click. The blob path keeps its short window.
@@ -25,14 +32,14 @@ function fail(code = 'DOWNLOAD_UNAVAILABLE'): never {
 }
 // Name and size only. The file is not shared, so the Agent can ask the owner
 // for a smaller export. A button export may have saved a local copy.
-function tooLarge(name: unknown, bytes: number, saved: boolean): never {
+function tooLarge(name: unknown, bytes: number, saved: boolean, limit = EXPORT_BYTES): never {
   const label =
     typeof name === 'string' && SAFE_NAME.test(name) && !looksLikeSecret(name)
       ? JSON.stringify(name)
       : 'The file';
   throw Object.assign(
     new Error(
-      `${label} is ${bytes} bytes, above the ${EXPORT_BYTES}-byte delivery limit, and was not shared.` +
+      `${label} is ${bytes} bytes, above the ${limit}-byte delivery limit, and was not shared.` +
         (saved ? ' The browser may keep the local download.' : ' Nothing was saved.') +
         ' Tell the owner and ask for a smaller export. Do not retry automatically.',
     ),
@@ -72,6 +79,29 @@ export function downloadFile(receipt: Receipt, data: unknown) {
       fail();
   }
   return parsed.data;
+}
+
+// Name and MIME for a file streamed to Remote. Checked before any byte is
+// sent; Remote verifies the content against the size and hash.
+function uploadMeta(name: string) {
+  const guessed = mimeTypeForName(name);
+  const mimeType = (IMAGE_MIME_TYPES as readonly string[]).includes(guessed)
+    ? 'application/octet-stream'
+    : guessed;
+  if (!SAFE_NAME.test(name) || looksLikeSecret(name)) fail();
+  for (const secret of [...otpSecrets(), ...passwordSecrets()])
+    if (secret.length >= 6 && name.includes(secret)) fail();
+  return { name, mimeType };
+}
+function refusedContent(text: string) {
+  if (looksLikeSecret(text)) return true;
+  for (const secret of [...otpSecrets(), ...passwordSecrets()])
+    if (
+      secret.length >= 6 &&
+      text.includes(String.fromCharCode(...new TextEncoder().encode(secret)))
+    )
+      return true;
+  return false;
 }
 
 // CDP supplies trusted tab, frame, GUID, completion and byte count. The page
@@ -199,7 +229,13 @@ export async function exportSpreadsheet(
   // Button exports may answer with a network attachment (form POST, server
   // export). Take that response from the page's own request instead of
   // replaying it; the browser does not save it.
+  // A relay with chunked uploads takes files up to its own limit, streamed as
+  // they are read; otherwise the file must fit one decision envelope.
+  const channel = uploadChannel();
+  const networkLimit = channel ? channel.maxBytes : EXPORT_BYTES;
   let sink: BoundedSink | undefined;
+  let upload: UploadSink | undefined;
+  let uploadName: { name: string; mimeType: string } | undefined;
   const capture =
     mode === 'button' && raw
       ? new ResponseCapture({
@@ -208,9 +244,18 @@ export async function exportSpreadsheet(
           raw,
           windowMs: NETWORK_WAIT_MS,
           sink: (meta) => {
-            if (meta.declaredBytes !== undefined && meta.declaredBytes > EXPORT_BYTES)
-              tooLarge(meta.name, meta.declaredBytes, false);
-            return (sink = new BoundedSink(EXPORT_BYTES));
+            if (meta.declaredBytes !== undefined && meta.declaredBytes > networkLimit)
+              tooLarge(meta.name, meta.declaredBytes, false, networkLimit);
+            if (!channel) return (sink = new BoundedSink(EXPORT_BYTES));
+            const named = (uploadName = uploadMeta(meta.name));
+            return (upload = new UploadSink(
+              () =>
+                channel.begin({
+                  ...named,
+                  ...(meta.declaredBytes !== undefined ? { size: meta.declaredBytes } : {}),
+                }),
+              refusedContent,
+            ));
           },
         })
       : undefined;
@@ -240,7 +285,10 @@ export async function exportSpreadsheet(
       try {
         captured = capture?.result;
       } catch (error) {
-        if ((error as { code?: string }).code === 'DOWNLOAD_TOO_LARGE') throw error;
+        const code = (error as { code?: string }).code;
+        if (code === 'DOWNLOAD_TOO_LARGE') throw error;
+        if (code === 'UPLOAD_TOO_LARGE')
+          tooLarge(uploadName?.name, upload?.bytes ?? 0, false, networkLimit);
         fail();
       }
       if (captured) {
@@ -258,6 +306,32 @@ export async function exportSpreadsheet(
       if (elapsed > (capture ? NETWORK_WAIT_MS : BLOB_WAIT_MS) && !capture?.started)
         fail('DOWNLOAD_NOT_CONFIRMED');
       await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    if (network && upload) {
+      await capture!.stop();
+      check();
+      if (network.bytes !== upload.bytes) fail();
+      let receipt;
+      try {
+        receipt = await upload.finish();
+      } catch (error) {
+        if ((error as { code?: string }).code === 'UPLOAD_TOO_LARGE')
+          tooLarge(network.name, network.bytes, false, networkLimit);
+        fail();
+      }
+      check();
+      // Remote resolves this reference to the verified file it received.
+      return {
+        downloaded: true,
+        file: {
+          type: 'file' as const,
+          id: crypto.randomUUID(),
+          ...uploadName!,
+          bytes: receipt.bytes,
+          uploadId: receipt.uploadId,
+          sha256: receipt.sha256,
+        },
+      };
     }
     if (network) {
       await capture!.stop();
@@ -286,6 +360,7 @@ export async function exportSpreadsheet(
     return { downloaded: true, file };
   } finally {
     await capture?.stop();
+    upload?.abort();
     chrome.debugger.onEvent.removeListener(listener);
     await invoke('discard').catch(() => {});
     await send('Runtime.releaseObject', { objectId: handle }).catch(() => {});

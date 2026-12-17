@@ -23,6 +23,12 @@ process.env.BROWSER_REMOTE_KEY = 'ab'.repeat(32);
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'coco-actions-e2e-'));
 process.env.BROWSER_REMOTE_OBS_DIR = path.join(profile, 'observations');
 const { start } = require(path.join(relayRoot, 'src/index.js'));
+// Relays with chunked uploads (upload-chunks-v1) take large task downloads;
+// older relays keep the single-message limit and report DOWNLOAD_TOO_LARGE.
+const chunkedRelay = await fs.access(path.join(relayRoot, 'scripts/uploads.js')).then(
+  () => true,
+  () => false,
+);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const checks = [];
 const measurements = [];
@@ -98,8 +104,9 @@ let csvRequests = 0;
 // POST exports: the page's own request is the only one; it must not be replayed.
 const postRequests = [];
 const bigBase = (await import('node:crypto')).randomBytes(1024 * 1024);
-const BIG_CHUNKS = 100;
+const BIG_CHUNKS = Number(process.env.BIG_MIB || 100);
 const bigServed = {};
+const bigFiles = [];
 function fixture(url, port) {
   if (url === '/post-export-fixture')
     return `<!doctype html><meta charset="utf-8"><title>POST exports</title>
@@ -843,7 +850,9 @@ try {
         await action('open', { url: url + 'post-export-fixture' });
         const ref = refIn(request, label);
         const heap = [];
+        const relayRss = [];
         const sampler = setInterval(async () => {
+          relayRss.push(process.memoryUsage().rss);
           try {
             heap.push((await cdp('Runtime.getHeapUsage', {}, workerSession)).usedSize);
           } catch {}
@@ -891,6 +900,32 @@ try {
             .createHash('sha256')
             .update(csvFixture)
             .digest('hex');
+        } else if (chunkedRelay) {
+          // Streamed to Remote in chunks; the Agent gets the verified file.
+          assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+          const file = receipt.result.file;
+          assert.equal(file.name, 'big.bin');
+          assert.equal(file.data, undefined);
+          assert.equal(file.uploadId, undefined);
+          assert.equal(file.fileReadRequired, true);
+          const served = await eventually(
+            () => bigServed[label.includes('declared') ? 'declared' : 'chunked'],
+          );
+          delete bigServed.declared;
+          delete bigServed.chunked;
+          const hash = require('node:crypto').createHash('sha256');
+          for await (const part of (await import('node:fs')).createReadStream(file.path))
+            hash.update(part);
+          measurement.agentFile = path.basename(file.path);
+          measurement.agentBytes = (await fs.stat(file.path)).size;
+          measurement.agentSha256 = hash.digest('hex');
+          measurement.serverBytes = served.bytes;
+          measurement.serverSha256 = served.sha256;
+          measurement.relayRssMaxBytes = Math.max(0, ...relayRss);
+          assert.equal(measurement.agentBytes, served.bytes);
+          assert.equal(measurement.agentSha256, served.sha256);
+          assert.equal(file.sha256, served.sha256);
+          bigFiles.push(file.path);
         } else {
           assert.equal(receipt.status, 'error', label);
           assert.equal(receipt.error.code, 'DOWNLOAD_TOO_LARGE', JSON.stringify(receipt.error));
@@ -915,6 +950,9 @@ try {
         console.log(JSON.stringify(measurement));
         await finishLoop(request, 'POST export checked');
         for (const f of files) await fs.rm(path.join(directory, f));
+        // The task's files are deleted with the task.
+        for (const f of bigFiles.splice(0))
+          await eventually(async () => !(await fs.stat(f).catch(() => null)));
       }
     } finally {
       await cdp('Browser.setDownloadBehavior', { behavior: 'default' });

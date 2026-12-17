@@ -1,3 +1,9 @@
+import {
+  UPLOAD_CAPABILITY,
+  UploadChannel,
+  setUploadChannel,
+  uploadChannel,
+} from '../../utils/upload-transport';
 import { extensionBuild, extensionVersion } from '../../utils/extension-build';
 import {
   LANGUAGE_STORAGE_KEY,
@@ -1515,6 +1521,7 @@ export function startRemoteBackground() {
       if (gen !== generation) return;
       generation++;
       downloadGrant = undefined;
+      setUploadChannel(undefined);
       clearTimeout(freshnessTimer);
       expireTransport = undefined;
       state.connected = false;
@@ -1683,6 +1690,12 @@ export function startRemoteBackground() {
           recordStartupMark('transport-ready', Date.now() - workerStartedAt);
         }
         attachmentsReady = m.capabilities.includes(ATTACHMENT_CAPABILITY);
+        // Chunked uploads go to this socket only; a new socket gets a new channel.
+        setUploadChannel(
+          m.capabilities.includes(UPLOAD_CAPABILITY) && m.upload
+            ? new UploadChannel(sendRaw, m.upload)
+            : undefined,
+        );
         agentStartReady = m.capabilities.includes(AGENT_TASK_START_CAPABILITY);
         taskAppendReady = m.capabilities.includes(AGENT_TASK_APPEND_CAPABILITY);
         closedShadowReady = m.capabilities.includes('recovery-closed-shadow-v1');
@@ -1751,6 +1764,9 @@ export function startRemoteBackground() {
       }
       case 'ping':
         send({ type: 'pong', ts: m.ts ?? Date.now() });
+        return;
+      case 'upload-ack':
+        uploadChannel()?.frame(m);
         return;
       case 'req':
         await onRequest(m, gen);

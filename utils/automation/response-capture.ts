@@ -7,6 +7,8 @@
 // Callers must keep interception short: enable right before the agent's click,
 // disable on success, error and timeout.
 
+import type { Upload } from '../upload-transport';
+
 export type RawSend = (method: string, params?: Record<string, unknown>) => Promise<any>;
 export type CaptureMeta = { name: string; mimeType: string; declaredBytes?: number };
 export interface ChunkSink {
@@ -259,9 +261,9 @@ export class ResponseCapture {
   }
 }
 
-// Production sink: the existing Agent delivery path carries one attachment of
-// at most `limit` bytes in a single message. There is no chunked transport to
-// the Agent yet, so larger files are counted (not kept) and reported by size.
+// Sink for relays without chunked uploads: the single-message Agent delivery path
+// carries at most `limit` bytes. Larger files are counted (not kept) and
+// reported by size.
 export class BoundedSink implements ChunkSink {
   private parts: Uint8Array[] = [];
   bytes = 0;
@@ -281,5 +283,47 @@ export class BoundedSink implements ChunkSink {
       for (let i = 0; i < part.length; i += 8192)
         binary += String.fromCharCode(...part.subarray(i, i + 8192));
     return btoa(binary);
+  }
+}
+
+// Production sink when Remote supports chunked uploads: every chunk is checked
+// and streamed to Remote before the next one is read, so the extension holds
+// at most the upload window of the file. `reject` sees each chunk as Latin-1
+// text with a short overlap of the previous one, and aborts the capture when
+// it returns true (for example a credential in the content).
+const SCAN_OVERLAP = 512;
+export class UploadSink implements ChunkSink {
+  private upload: Promise<Upload>;
+  private tail = '';
+  private finished = false;
+  bytes = 0;
+  constructor(
+    begin: () => Promise<Upload>,
+    private reject: (text: string) => boolean,
+  ) {
+    this.upload = begin();
+    this.upload.catch(() => {});
+  }
+  async chunk(bytes: Uint8Array) {
+    let text = this.tail;
+    for (let i = 0; i < bytes.length; i += 8192)
+      text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    if (this.reject(text))
+      throw Object.assign(new Error('content refused'), { code: 'DOWNLOAD_UNAVAILABLE' });
+    this.tail = text.slice(-SCAN_OVERLAP);
+    this.bytes += bytes.byteLength;
+    await (await this.upload).write(bytes);
+  }
+  async finish() {
+    this.finished = true;
+    return (await this.upload).finish();
+  }
+  abort() {
+    if (!this.finished)
+      this.upload.then(
+        (u) => u.abort(),
+        () => {},
+      );
+    this.finished = true;
   }
 }
