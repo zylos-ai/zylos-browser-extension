@@ -22,7 +22,12 @@ export function validateAttachmentFiles(files: File[], count: number, bytes: num
 }
 
 function fileMimeType(file: File): string {
-  const extension = file.name.split('.').at(-1)?.toLowerCase();
+  return mimeTypeForName(file.name, file.type);
+}
+
+// Prefer a sane declared type, then the extension, then a generic binary type.
+export function mimeTypeForName(name: string, declaredType = ''): string {
+  const extension = name.includes('.') ? name.split('.').at(-1)?.toLowerCase() : '';
   const fallback: Record<string, string> = {
     png: 'image/png',
     jpg: 'image/jpeg',
@@ -45,7 +50,7 @@ function fileMimeType(file: File): string {
     ppt: 'application/vnd.ms-powerpoint',
     pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   };
-  const declared = file.type.split(';')[0]?.trim().toLowerCase();
+  const declared = declaredType.split(';')[0]?.trim().toLowerCase();
   if (
     declared &&
     declared !== 'application/octet-stream' &&

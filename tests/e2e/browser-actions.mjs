@@ -23,6 +23,12 @@ process.env.BROWSER_REMOTE_KEY = 'ab'.repeat(32);
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'coco-actions-e2e-'));
 process.env.BROWSER_REMOTE_OBS_DIR = path.join(profile, 'observations');
 const { start } = require(path.join(relayRoot, 'src/index.js'));
+// Relays with chunked uploads (upload-chunks-v1) take large task downloads;
+// older relays keep the single-message limit and report DOWNLOAD_TOO_LARGE.
+const chunkedRelay = await fs.access(path.join(relayRoot, 'scripts/uploads.js')).then(
+  () => true,
+  () => false,
+);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const checks = [];
 const measurements = [];
@@ -89,7 +95,127 @@ const privateNetworkFields = [
   'securityCode',
   'session_key',
 ];
+const csvFixture = 'product,count\nBlue,42\n';
+const pdfFixture = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+const xlsxFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xlsx'));
+const xlsFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xls'));
+const exportRequests = [];
+let csvRequests = 0;
+// POST exports: the page's own request is the only one; it must not be replayed.
+const postRequests = [];
+const edgeRequests = [];
+const bigBase = (await import('node:crypto')).randomBytes(1024 * 1024);
+const BIG_CHUNKS = Number(process.env.BIG_MIB || 100);
+const bigServed = {};
+const bigFiles = [];
 function fixture(url, port) {
+  if (url === '/post-export-fixture')
+    return `<!doctype html><meta charset="utf-8"><title>POST exports</title>
+    <form method="post" action="/post-export"><input type="hidden" name="report" value="q4"><button>POST export</button></form>
+    <form method="post" action="/post-export-slow"><button>Slow POST export</button></form>
+    <form method="post" action="/post-export-big"><button>Big chunked export</button></form>
+    <form method="post" action="/post-export-big?declared=1"><button>Big declared export</button></form>
+    <button onclick="fetchExport()">Fetch export</button>
+    <button onclick="bigBlobExport()">Big blob export</button>
+    <a href="/big-link.bin" download>Big link export</a>
+    <button onclick="xhrExport()">XHR data export</button>
+    <button onclick="timerExport()">Timer export</button>
+    <button onclick="twoExports()">Two exports</button>
+    <script>
+    window.alive = 1;
+    async function bigBlobExport() {
+      const response = await fetch('/big-source');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'big blob.bin';
+      link.click();
+    }
+    async function fetchExport() {
+      const response = await fetch('/fetch-export', { method: 'POST' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'fetched.csv';
+      link.click();
+    }
+    // XHR POST, then a base64 data: URL on a detached anchor via dispatchEvent.
+    function xhrExport() {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/fetch-export');
+      xhr.responseType = 'blob';
+      xhr.onload = () => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const link = document.createElement('a');
+          link.href = reader.result;
+          link.download = 'xhr.csv';
+          link.dispatchEvent(new MouseEvent('click'));
+        };
+        reader.readAsDataURL(xhr.response);
+      };
+      xhr.send('report=xhr');
+    }
+    function timerExport() {
+      setTimeout(() => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([${JSON.stringify(csvFixture)}], {type:'text/csv'}));
+        link.download = 'timer.csv';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+      }, 1500);
+    }
+    async function twoExports() {
+      const blob = await (await fetch('/fetch-export', { method: 'POST' })).blob();
+      for (const name of ['one.csv', 'two.csv']) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+      }
+    }
+    </script>`;
+  // Two origins on one server: 127.0.0.1 (the page) and localhost (other).
+  if (url === '/edge-export-fixture')
+    return `<!doctype html><meta charset="utf-8"><title>Edge exports</title>
+    <style>a, button { display: block; margin-bottom: 5px }</style>
+    <form method="post" action="/edge/new-tab" target="_blank"><button>New tab export</button></form>
+    <form method="post" action="/edge/page-tab" target="_blank"><button>New tab page</button></form>
+    <form method="post" action="/edge/page-tab"><input type="hidden" name="q" value="1"><button formaction="/edge/new-tab" formtarget="_blank">Formtarget export</button></form>
+    <button onclick="window.open('/edge/new-tab?popup=1')">Popup export</button>
+    <a href="/edge/archive">Redirected archive</a>
+    <a href="/edge/archive?link=1" download="archive.csv">Redirected link</a>
+    <button onclick="location.href='http://localhost:${port}/edge/other-archive'">Unrelated archive</button>
+    <button onclick="void 0">Inert button</button>
+    <script>window.alive = 1</script>`;
+  if (url === '/export-fixture')
+    return `<!doctype html><meta charset="utf-8">
+    <style>a { display: block; width: fit-content; margin-bottom: 5px }</style>
+    <a href="/sales.csv" download="sales.csv">Download sales</a>
+    <a href="/sales.xlsx" download="sales.xlsx">Export workbook</a>
+    <a href="/sales.xls">Legacy workbook</a>
+    <a href="/export?report=daily" download>Daily export</a>
+    <a href="/export?report=international" download>International export</a>
+    <a href="/export?report=malformed" download>Invalid attachment</a>
+    <a href="/export?report=duplicate" download>Conflicting names</a>
+    <a href="/export?report=invalid" download>Malformed encoding</a>
+    <a href="/export?report=inline" download>Inline response</a>
+    <a href="/export?report=unmarked">Plain navigation</a>
+    <a href="/files/manual.pdf">Product manual</a>
+    <a href="http://localhost:${port}/sales.csv" download="other.csv">Other origin</a>
+    <a href="/billing/sales.csv" download="restricted.csv">Restricted link</a>
+    <button onclick="makeExport()">Export sales</button>
+    <button onclick="makeExport();makeExport()">Ambiguous</button>
+    <script>
+    function makeExport() {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([${JSON.stringify(csvFixture)}], {type:'text/csv'}));
+      link.download = 'report.csv';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }
+    </script>`;
+
   if (url.startsWith('/hidden-link-list'))
     return `<!doctype html><meta charset="utf-8"><title>Hidden link list</title>
     <button id="next-page">下一页</button><ul id="records"></ul><p id="page" role="status"></p>
@@ -251,6 +377,114 @@ body{font:16px sans-serif;margin:20px}button,input,select{margin:5px;padding:8px
 }
 try {
   site = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url.startsWith('/post-export')) {
+      postRequests.push(req.url);
+      req.resume();
+      if (req.url === '/post-export') {
+        res.setHeader('content-type', 'text/csv');
+        res.setHeader('content-disposition', 'attachment; filename="q4 sales.csv"');
+        return res.end(csvFixture);
+      }
+      if (req.url === '/post-export-slow') {
+        // A server-side export that finishes later, then redirects to the file.
+        setTimeout(() => {
+          res.writeHead(303, { location: '/post-export-ready?id=slow' });
+          res.end();
+        }, 5000);
+        return;
+      }
+    }
+    if (
+      req.url.startsWith('/post-export-big') ||
+      ['/big-source', '/big-link.bin'].includes(req.url)
+    ) {
+      {
+        const declared = req.url.endsWith('declared=1') || req.url === '/big-link.bin';
+        const key =
+          req.url === '/big-source'
+            ? 'blob'
+            : req.url === '/big-link.bin'
+              ? 'link'
+              : declared
+                ? 'declared'
+                : 'chunked';
+        const hash = (0, require('node:crypto').createHash)('sha256');
+        res.setHeader('content-type', 'application/octet-stream');
+        if (key !== 'blob') res.setHeader('content-disposition', 'attachment; filename="big.bin"');
+        if (declared) res.setHeader('content-length', String(BIG_CHUNKS * bigBase.length));
+        let i = 0;
+        let sent = 0;
+        const write = () => {
+          while (i < BIG_CHUNKS) {
+            const chunk = Buffer.from(bigBase);
+            chunk.writeUInt32BE(i++, 0);
+            hash.update(chunk);
+            sent += chunk.length;
+            if (!res.write(chunk)) return res.once('drain', write);
+          }
+          res.end();
+          bigServed[key] = {
+            bytes: sent,
+            sha256: hash.digest('hex'),
+          };
+        };
+        res.on('close', () => {
+          if (i < BIG_CHUNKS) bigServed[key] = { aborted: sent };
+        });
+        return write();
+      }
+    }
+    if (req.url === '/post-export-ready?id=slow') {
+      postRequests.push(req.method + ' ' + req.url);
+      res.setHeader('content-type', 'text/csv; charset=utf-8');
+      res.setHeader('content-disposition', "attachment; filename*=UTF-8''slow%20report.csv");
+      return res.end(csvFixture);
+    }
+    if (req.method === 'POST' && req.url === '/fetch-export') {
+      postRequests.push(req.url);
+      req.resume();
+      res.setHeader('content-type', 'text/csv');
+      res.setHeader('content-disposition', 'attachment; filename="fetched.csv"');
+      return res.end(csvFixture);
+    }
+    if (req.url === '/files/manual.pdf') {
+      res.setHeader('content-type', 'application/pdf');
+      return res.end(pdfFixture);
+    }
+    if (req.url === '/sales.xls') {
+      res.setHeader('content-type', 'application/vnd.ms-excel');
+      return res.end(xlsFixture);
+    }
+    if (req.url.startsWith('/export?report=')) {
+      const report = req.url.split('=')[1];
+      exportRequests.push([req.method, report]);
+      res.setHeader('content-type', 'text/csv');
+      const headers = new Map([
+        ['daily', 'attachment; filename="daily sales.csv"'],
+        ['international', "attachment; filename*=UTF-8''" + encodeURIComponent('订单.csv')],
+        ['malformed', 'attachment; filename="../escape.csv"'],
+        ['duplicate', 'attachment; filename="first.csv"; filename="second.csv"'],
+        ['invalid', "attachment; filename*=UTF-8''broken%E0.csv"],
+        ['inline', 'inline; filename="inline.csv"'],
+      ]);
+      res.setHeader(
+        'content-disposition',
+        headers.get(report) ?? 'attachment; filename="other.csv"',
+      );
+      return res.end(csvFixture);
+    }
+    if (req.url === '/sales.xlsx') {
+      res.setHeader(
+        'content-type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      return res.end(xlsxFixture);
+    }
+    if (req.url === '/sales.csv' || req.url === '/billing/sales.csv') {
+      csvRequests++;
+      res.setHeader('content-type', 'text/csv');
+      return res.end(csvFixture);
+    }
     if (['/api/foreign-fixture', '/billing/network-fixture'].includes(req.url)) {
       res.setHeader('content-type', 'application/json');
       res.setHeader('access-control-allow-origin', '*');
@@ -293,6 +527,29 @@ try {
       );
       return;
     }
+    if (req.url.startsWith('/edge/')) {
+      edgeRequests.push(req.method + ' ' + req.headers.host.split(':')[0] + ' ' + req.url);
+      req.resume();
+      const attachment = (name) => {
+        res.setHeader('content-type', 'text/csv');
+        res.setHeader('content-disposition', `attachment; filename="${name}"`);
+        res.end(csvFixture);
+      };
+      // The extension closes the still-blank tab before this response arrives.
+      if (req.url.startsWith('/edge/new-tab'))
+        return void setTimeout(() => attachment('new tab.csv'), 700);
+      if (req.url === '/edge/page-tab') {
+        res.setHeader('content-type', 'text/html');
+        return res.end('<!doctype html><title>Result page</title><p>Not a file</p>');
+      }
+      if (req.url.startsWith('/edge/archive')) {
+        res.writeHead(302, {
+          location: `http://localhost:${site.address().port}/edge/other-archive`,
+        });
+        return res.end();
+      }
+      if (req.url === '/edge/other-archive') return attachment('archive.csv');
+    }
     if (req.url === '/redirect') {
       res.writeHead(302, { location: '/next?actual=redirected' });
       res.end();
@@ -331,6 +588,7 @@ try {
       // E2E_LANG=zh-CN renders the panel in Chinese for screenshots.
       ...(process.env.E2E_LANG ? [`--lang=${process.env.E2E_LANG}`] : []),
       '--headless=new',
+      '--use-mock-keychain',
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
@@ -578,6 +836,370 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
+  await check('task spreadsheet downloads', async () => {
+    const directory = path.join(profile, 'downloads');
+    await fs.mkdir(directory);
+    await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+    try {
+      for (const [mode, label, name, bytes] of [
+        ['link', 'Download sales', 'sales.csv', Buffer.from(csvFixture)],
+        ['link', 'Export workbook', 'sales.xlsx', xlsxFixture],
+        ['link', 'Legacy workbook', 'sales.xls', xlsFixture],
+        ['link', 'Daily export', 'daily sales.csv', Buffer.from(csvFixture)],
+        ['link', 'International export', '订单.csv', Buffer.from(csvFixture)],
+        ['link', 'Invalid attachment'],
+        ['link', 'Conflicting names'],
+        ['link', 'Malformed encoding'],
+        ['link', 'Inline response'],
+        ['link', 'Plain navigation'],
+        ['link', 'Product manual', 'manual.pdf', pdfFixture],
+        ['button', 'Export sales', 'report.csv', Buffer.from(csvFixture)],
+        ['link', 'Other origin'],
+        ['link', 'Restricted link'],
+        ['button', 'Ambiguous'],
+      ]) {
+        const text = 'Share task spreadsheet via ' + label;
+        await eventually(() => previewPanel("!!document.querySelector('#message')"));
+        assert.equal(await previewPanel("!!document.querySelector('.task-download input')"), false);
+        await previewPanel(`(()=>{
+          const input = document.querySelector('#message');
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(text)});
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+        })()`);
+        await eventually(() => previewPanel("!document.querySelector('#send').disabled"));
+        await previewPanel("document.querySelector('#send').click()");
+        let request = await eventually(() =>
+          chatMessages.find((message) => message.text === text && message.request),
+        );
+
+        const action = async (method, params) => {
+          await decision(request, { kind: 'actions', actions: [{ method, params }] });
+          request = await nextRound(request);
+          return request.request.execution;
+        };
+        await action('open', { url: url + 'export-fixture' });
+        const ref = refIn(request, label);
+        const execution = await action('download-file', { ref, mode });
+        const receipt = execution.results[0];
+        assert.equal(csvRequests, 1);
+        if (!name) {
+          assert.equal(receipt.status, 'error', label);
+          assert.equal(
+            receipt.error.code,
+            'DOWNLOAD_UNAVAILABLE',
+            label + ': ' + JSON.stringify(receipt.error),
+          );
+          assert.equal(receipt.result, undefined);
+          measurements.push({ export: label, refused: receipt.error.code });
+          await finishLoop(request, 'Unsupported export');
+          continue;
+        }
+        assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+        const file = receipt.result.file;
+        assert.equal(file.fileReadRequired, true);
+        assert.equal(file.data, undefined);
+        assert.equal(file.name, name);
+        assert.deepEqual(await fs.readFile(file.path), bytes);
+        // Link mode saves the fetched copy; page-built button exports go to the
+        // Agent only.
+        if (mode === 'link')
+          assert.deepEqual(await fs.readFile(path.join(directory, file.name)), bytes);
+        else assert.equal((await fs.readdir(directory)).includes(file.name), false);
+        const replay = await action('download-file', { ref, mode });
+        assert.equal(replay.results[0].error.code, 'DOWNLOAD_DISABLED');
+        await finishLoop(request, 'Spreadsheet verified');
+        await eventually(async () => !(await fs.stat(file.path).catch(() => null)));
+        measurements.push({ export: label, name, matchedBytes: bytes.length, cleaned: true });
+      }
+      assert.deepEqual(exportRequests, [
+        ['GET', 'daily'],
+        ['GET', 'international'],
+        ['GET', 'malformed'],
+        ['GET', 'duplicate'],
+        ['GET', 'invalid'],
+        ['GET', 'inline'],
+      ]);
+    } finally {
+      await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+    }
+  });
+  await check('task POST downloads', async () => {
+    const directory = path.join(profile, 'post-downloads');
+    await fs.mkdir(directory);
+    await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+    try {
+      for (const [label, name, expected] of [
+        ['POST export', 'q4 sales.csv', ['/post-export']],
+        [
+          'Slow POST export',
+          'slow report.csv',
+          ['/post-export-slow', 'GET /post-export-ready?id=slow'],
+        ],
+        // Page-built downloads after an await/timer: read in the page, the
+        // browser's own download suppressed.
+        ['Fetch export', 'fetched.csv', ['/fetch-export']],
+        ['XHR data export', 'xhr.csv', ['/fetch-export']],
+        ['Timer export', 'timer.csv', []],
+        ['Two exports', 'unavailable', ['/fetch-export']],
+        ['Big chunked export', null, ['/post-export-big']],
+        ['Big declared export', null, ['/post-export-big?declared=1']],
+        // Page-built Blob and GET link, streamed in chunks on capable relays.
+        ['Big blob export', null, []],
+        ['Big link export', null, []],
+      ]) {
+        const bigKey = label.includes('declared')
+          ? 'declared'
+          : label.includes('blob')
+            ? 'blob'
+            : label.includes('link')
+              ? 'link'
+              : 'chunked';
+        const bigName = { blob: 'big blob.bin', link: 'big-link.bin' }[bigKey] ?? 'big.bin';
+        const mode = label.includes('link') ? 'link' : 'button';
+        postRequests.length = 0;
+        const request0 = await askLoop('Share task POST export via ' + label);
+        let request = request0;
+        const action = async (method, params) => {
+          await decision(request, { kind: 'actions', actions: [{ method, params }] });
+          request = await nextRound(request);
+          return request.request.execution;
+        };
+        await action('open', { url: url + 'post-export-fixture' });
+        const ref = refIn(request, label);
+        const heap = [];
+        const relayRss = [];
+        const sampler = setInterval(async () => {
+          relayRss.push(process.memoryUsage().rss);
+          try {
+            heap.push((await cdp('Runtime.getHeapUsage', {}, workerSession)).usedSize);
+          } catch {}
+        }, 250);
+        const begun = Date.now();
+        const execution = await action('download-file', { ref, mode }).finally(() =>
+          clearInterval(sampler),
+        );
+        const elapsedMs = Date.now() - begun;
+        const receipt = execution.results[0];
+        assert.deepEqual(postRequests, expected, label + ' requests');
+        const page = await cdp('Target.getTargets');
+        const tab = page.targetInfos.find((t) => t.url.includes('post-export'));
+        assert.ok(
+          tab,
+          label + ': page left the fixture: ' + JSON.stringify(page.targetInfos.map((t) => t.url)),
+        );
+        assert.equal(tab.url, url + 'post-export-fixture', label + ' page url');
+        const files = await fs.readdir(directory);
+        const measurement = {
+          export: label,
+          elapsedMs,
+          workerHeapMaxBytes: Math.max(0, ...heap),
+          downloadDir: files,
+        };
+        if (name === 'unavailable') {
+          assert.equal(receipt.error?.code, 'DOWNLOAD_UNAVAILABLE', JSON.stringify(receipt));
+          measurement.error = receipt.error.code;
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          measurement.downloadDir = await fs.readdir(directory);
+          files.splice(0, files.length, ...measurement.downloadDir);
+        } else if (name) {
+          assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+          const file = receipt.result.file;
+          assert.equal(file.name, name);
+          const bytes = await fs.readFile(file.path);
+          assert.deepEqual(bytes, Buffer.from(csvFixture));
+          measurement.agentSha256 = require('node:crypto')
+            .createHash('sha256')
+            .update(bytes)
+            .digest('hex');
+          measurement.serverSha256 = require('node:crypto')
+            .createHash('sha256')
+            .update(csvFixture)
+            .digest('hex');
+        } else if (chunkedRelay) {
+          // Streamed to Remote in chunks; the Agent gets the verified file.
+          assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+          const file = receipt.result.file;
+          assert.equal(file.name, bigName);
+          assert.equal(file.data, undefined);
+          assert.equal(file.uploadId, undefined);
+          assert.equal(file.fileReadRequired, true);
+          const served = await eventually(() => bigServed[bigKey]);
+          delete bigServed[bigKey];
+          const hash = require('node:crypto').createHash('sha256');
+          for await (const part of (await import('node:fs')).createReadStream(file.path))
+            hash.update(part);
+          measurement.agentFile = path.basename(file.path);
+          measurement.agentBytes = (await fs.stat(file.path)).size;
+          measurement.agentSha256 = hash.digest('hex');
+          measurement.serverBytes = served.bytes;
+          measurement.serverSha256 = served.sha256;
+          measurement.relayRssMaxBytes = Math.max(0, ...relayRss);
+          assert.equal(measurement.agentBytes, served.bytes);
+          assert.equal(measurement.agentSha256, served.sha256);
+          assert.equal(file.sha256, served.sha256);
+          // Link mode also saves the fetched copy for the owner.
+          if (mode === 'link') {
+            assert.deepEqual(files, [bigName]);
+            measurement.savedBytes = (await fs.stat(path.join(directory, bigName))).size;
+            assert.equal(measurement.savedBytes, served.bytes);
+            files.length = 0;
+            await fs.rm(path.join(directory, bigName));
+          }
+          bigFiles.push(file.path);
+        } else {
+          assert.equal(receipt.status, 'error', label);
+          assert.equal(receipt.error.code, 'DOWNLOAD_TOO_LARGE', JSON.stringify(receipt.error));
+          measurement.error = receipt.error.message;
+          measurement.served = await eventually(() => bigServed[bigKey]);
+          delete bigServed[bigKey];
+        }
+        // The browser saved nothing: files go to the Agent only.
+        assert.deepEqual(files, [], label + ' download dir');
+        const calls = await workerEval('debuggerCalls.filter((m) => /^(Fetch|IO)\\./.test(m))');
+        measurement.fetchCalls = [...new Set(calls)];
+        assert.equal(
+          calls.filter((m) => m === 'Fetch.enable').length,
+          calls.filter((m) => m === 'Fetch.disable').length,
+        );
+        await workerEval('debuggerCalls.length = 0');
+        measurements.push(measurement);
+        console.log(JSON.stringify(measurement));
+        await finishLoop(request, 'POST export checked');
+        for (const f of files) await fs.rm(path.join(directory, f));
+        // The task's files are deleted with the task.
+        for (const f of bigFiles.splice(0))
+          await eventually(async () => !(await fs.stat(f).catch(() => null)));
+      }
+    } finally {
+      await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+    }
+  });
+  await check(
+    'task download edges: new tab, cross-origin redirect, unrelated origin, early end',
+    async () => {
+      const directory = path.join(profile, 'edge-downloads');
+      await fs.mkdir(directory);
+      await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+      const crypto = require('node:crypto');
+      const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+      try {
+        for (const [label, expected, requests, saved] of [
+          // Kept in this tab and captured: no new tab, page unchanged.
+          ['New tab export', 'new tab.csv', ['POST 127.0.0.1 /edge/new-tab'], []],
+          ['Formtarget export', 'new tab.csv', ['POST 127.0.0.1 /edge/new-tab'], []],
+          // Kept in this tab, but the result is a page: stopped, page unchanged.
+          ['New tab page', 'DOWNLOAD_NOT_FILE', ['POST 127.0.0.1 /edge/page-tab'], []],
+          // window.open is not retargeted: the blank tab is closed.
+          // The popup's request may be cancelled before it reaches the server.
+          ['Popup export', 'DOWNLOAD_NEW_TAB', null, []],
+          [
+            'Redirected archive',
+            'archive.csv',
+            ['GET 127.0.0.1 /edge/archive', 'GET localhost /edge/other-archive'],
+            [],
+          ],
+          [
+            'Unrelated archive',
+            'DOWNLOAD_UNAVAILABLE',
+            ['GET localhost /edge/other-archive'],
+            ['archive.csv'],
+          ],
+          ['Inert button', 'DOWNLOAD_NOT_STARTED', [], []],
+          // Link mode fetches one same-origin URL and never follows the redirect.
+          ['Redirected link', 'DOWNLOAD_REDIRECTED', ['GET 127.0.0.1 /edge/archive?link=1'], []],
+        ]) {
+          edgeRequests.length = 0;
+          let request = await askLoop('Share task edge export via ' + label);
+          const action = async (method, params) => {
+            await decision(request, { kind: 'actions', actions: [{ method, params }] });
+            request = await nextRound(request);
+            return request.request.execution;
+          };
+          await action('open', { url: url + 'edge-export-fixture' });
+          const ref = refIn(request, label);
+          const tabsBefore = (await cdp('Target.getTargets')).targetInfos.filter(
+            (t) => t.type === 'page',
+          );
+          const begun = Date.now();
+          const execution = await action('download-file', {
+            ref,
+            mode: label.endsWith('link') ? 'link' : 'button',
+          });
+          const elapsedMs = Date.now() - begun;
+          const receipt = execution.results[0];
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const pages = (await cdp('Target.getTargets')).targetInfos.filter(
+            (t) => t.type === 'page',
+          );
+          const files = await fs.readdir(directory);
+          const measurement = {
+            export: label,
+            elapsedMs,
+            requests: [...edgeRequests],
+            downloadDir: files,
+            tabsBefore: tabsBefore.length,
+            tabsAfter: pages.length,
+          };
+          if (requests) assert.deepEqual(edgeRequests, requests, label + ' requests');
+          else
+            assert.ok(
+              edgeRequests.every((r) => r === 'GET 127.0.0.1 /edge/new-tab?popup=1'),
+              label + ' requests',
+            );
+          assert.equal(
+            pages.length,
+            tabsBefore.length,
+            label + ' tabs: ' + JSON.stringify(pages.map((t) => t.url)),
+          );
+          assert.ok(
+            pages.some((t) => t.url === url + 'edge-export-fixture'),
+            label + ' page url',
+          );
+          if (expected.startsWith('DOWNLOAD_')) {
+            assert.equal(receipt.error?.code, expected, label + ': ' + JSON.stringify(receipt));
+            measurement.error = receipt.error.code;
+          } else {
+            assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+            const file = receipt.result.file;
+            assert.equal(file.name, expected);
+            const bytes = await fs.readFile(file.path);
+            assert.deepEqual(bytes, Buffer.from(csvFixture));
+            Object.assign(measurement, {
+              file: file.name,
+              bytes: bytes.length,
+              sha256: sha(bytes),
+              serverSha256: sha(Buffer.from(csvFixture)),
+            });
+          }
+          if (label === 'Inert button') assert.ok(elapsedMs < 15000, 'early end: ' + elapsedMs);
+          if (label === 'Popup export') assert.ok(elapsedMs < 15000, 'new tab end: ' + elapsedMs);
+          // The page was not replaced (same document, script state intact).
+          {
+            const page = pages.find((t) => t.url === url + 'edge-export-fixture');
+            const { sessionId: pageSession } = await cdp('Target.attachToTarget', {
+              targetId: page.targetId,
+              flatten: true,
+            });
+            const alive = await cdp(
+              'Runtime.evaluate',
+              { expression: 'window.alive === 1', returnByValue: true },
+              pageSession,
+            );
+            await cdp('Target.detachFromTarget', { sessionId: pageSession });
+            measurement.pageAlive = alive.result.value;
+            assert.equal(measurement.pageAlive, true, label + ' page kept');
+          }
+          assert.deepEqual(files, saved, label + ' download dir');
+          measurements.push(measurement);
+          console.log(JSON.stringify(measurement));
+          await finishLoop(request, 'Edge export checked');
+          for (const f of files) await fs.rm(path.join(directory, f));
+        }
+      } finally {
+        await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+      }
+    },
+  );
   await check('network observation finds links hidden in paginated JSON', async () => {
     let request = await askLoop('Find every link in the paginated list by observing its requests.');
     const action = async (method, params = {}) => {

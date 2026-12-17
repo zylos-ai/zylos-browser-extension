@@ -2,6 +2,7 @@
 //
 // The extension dials out to a zylos-browser-remote relay with `relayUrl + key`
 // and nothing else. The relay is a pipe; every safety decision is made here.
+import { uploadAckSchema, uploadLimitsSchema } from './upload-transport';
 import { z } from 'zod';
 import { detailStateSchema, detailEventSchema } from './detailed-diagnostics';
 import {
@@ -362,6 +363,7 @@ export const relayFrameSchema = z.discriminatedUnion('type', [
     endpointId: z.string().max(80).optional(),
     runtimeEpoch: z.string().uuid().optional(),
     recoveryWindowMs: z.number().int().positive().optional(),
+    upload: uploadLimitsSchema.optional(),
     resume: z
       .object({
         status: z.enum(['fresh', 'resumed', 'rejected']),
@@ -394,6 +396,7 @@ export const relayFrameSchema = z.discriminatedUnion('type', [
     code: z.string().optional(),
   }),
   z.object({ type: z.literal('ping'), ts: z.number().optional() }),
+  uploadAckSchema,
   z.object({
     type: z.literal('req'),
     id: z.number().int(),

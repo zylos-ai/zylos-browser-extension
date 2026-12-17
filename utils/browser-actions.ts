@@ -29,6 +29,7 @@ const IDEMPOTENT_METHODS = new Set<BrowserMethod>([
   'close-tab',
   'click',
   'click-and-copy',
+  'download-file',
   'hover',
   'double-click',
   'right-click',
@@ -54,6 +55,7 @@ const GUARDED_METHODS = new Set<BrowserMethod>([
   'frames',
   'click',
   'click-and-copy',
+  'download-file',
   'network-start',
   'network-stop',
   'network-requests',
@@ -109,6 +111,8 @@ export class IdempotencyCache {
         return Promise.reject(
           new BrowserActionError('REQUEST_ID_CONFLICT', 'requestId belongs to another command'),
         );
+      if (previous && req.method === 'download-file')
+        return Promise.reject(new BrowserActionError('DOWNLOAD_ALREADY_ATTEMPTED'));
       if (previous)
         return previous.promise.then((value) => ({ ...(value as object), replayed: true }));
     }
@@ -127,7 +131,11 @@ export class IdempotencyCache {
       }
     };
     const promise = independent ? execute() : this.queue.catch(() => {}).then(execute);
-    if (!independent) this.queue = promise.catch(() => {});
+    if (!independent)
+      this.queue = promise.then(
+        () => {},
+        () => {},
+      );
     if (id) {
       this.pending.set(id, { signature, promise });
       void promise.finally(() => this.pending.delete(id)).catch(() => {});
@@ -228,6 +236,8 @@ export const OPERATION_TIMEOUT_MS: Partial<Record<string, number | null>> = {
   snapshot: 60_000,
   'wait-for-page': 60_000,
   'read-page': 30_000,
+  // A button export may wait for a slow server response (see NETWORK_WAIT_MS).
+  'download-file': 180_000,
   ...Object.fromEntries(UNTIMED_METHODS.map((method) => [method, null])),
 };
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000;
@@ -296,6 +306,7 @@ async function dispatchNow(
 
   if (req.requestId && IDEMPOTENT_METHODS.has(method)) {
     const prior = idem.get(req.requestId);
+    if (prior !== undefined && method === 'download-file') fail('DOWNLOAD_ALREADY_ATTEMPTED');
     if (prior !== undefined) return { ...(prior as object), replayed: true };
   }
 
@@ -318,6 +329,12 @@ async function dispatchNow(
 
   // Only actual execution may resume a completed preview. Cache replays and
   // rejected requests must not restart its stream or change its terminal state.
+  if (method === 'download-file') {
+    if (!req.requestId || !beforeInput) fail('DOWNLOAD_DISABLED');
+    beforeInput();
+    // Reserve before input. Even a timeout may follow a completed download.
+    idem.set(req.requestId, { attempted: true });
+  }
   onExecute?.();
   let result: unknown;
   switch (method) {
@@ -330,7 +347,12 @@ async function dispatchNow(
         : await startTask(params.url as string, assertActive);
       break;
     default:
-      if (method === 'fill' || method === 'type' || method === 'click-and-copy') {
+      if (
+        method === 'fill' ||
+        method === 'type' ||
+        method === 'click-and-copy' ||
+        method === 'download-file'
+      ) {
         result = await execute(
           commandSchema.parse({ op: method, ...params }) as Command,
           deadline,
@@ -355,6 +377,7 @@ async function dispatchNow(
       }
   }
 
-  if (req.requestId && IDEMPOTENT_METHODS.has(method)) idem.set(req.requestId, result);
+  if (method !== 'download-file' && req.requestId && IDEMPOTENT_METHODS.has(method))
+    idem.set(req.requestId, result);
   return result ?? null;
 }

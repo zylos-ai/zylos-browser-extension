@@ -51,6 +51,24 @@ beforeEach(() => {
 });
 
 describe('local browser dispatch', () => {
+  it('never caches nor replays file bytes, even during a pending export', async () => {
+    const req = {
+      method: 'download-file',
+      params: { ref: '@12345678-e1', mode: 'button' },
+      keyId: 'endpoint',
+      requestId: 'export',
+    };
+    await rejects(dispatch(req, idem), 'DOWNLOAD_DISABLED');
+    executor.execute.mockResolvedValueOnce({ file: { data: 'private' } });
+    const run = () => dispatch(req, idem, undefined, undefined, () => {});
+    const pending = run();
+    await rejects(run(), 'DOWNLOAD_ALREADY_ATTEMPTED');
+    await expect(pending).resolves.toMatchObject({ file: { data: 'private' } });
+    expect(idem.get('export')).toEqual({ attempted: true });
+    await rejects(run(), 'DOWNLOAD_ALREADY_ATTEMPTED');
+    expect(executor.execute).toHaveBeenCalledTimes(1);
+  });
+
   it('checks owner input and cancellation at the private text dispatch boundary', async () => {
     const beforeInput = vi.fn(() => {
       throw new Error('new owner input');

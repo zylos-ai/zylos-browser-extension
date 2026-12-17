@@ -433,6 +433,15 @@ async function executeRound(
         status: 'success',
         result: reads.has(action.method) ? { includedInObservation: true } : result,
       });
+      // Do not retain a file across a second browser operation or combine
+      // it with a large screenshot. Further actions require fresh refs.
+      if (action.method === 'download-file')
+        return {
+          mode: 'operating',
+          observation: { available: false, reason: 'Observe again for fresh refs.' },
+          results,
+          failed: false,
+        };
       if (reads.has(action.method)) suppliedObservation = result;
       else if (
         navigations.has(action.method) ||
@@ -512,7 +521,11 @@ async function executeRound(
     if (!value || typeof value !== 'object') return value;
     // An attachment's MIME, ID and filename are protocol metadata, not page prose.
     // Truncating them can make otherwise valid image bytes unreadable on Remote.
-    if ('type' in value && ['image', 'file'].includes(String(value.type)) && 'data' in value)
+    if (
+      'type' in value &&
+      ['image', 'file'].includes(String(value.type)) &&
+      ('data' in value || 'uploadId' in value)
+    )
       return value;
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [key, key === 'data' ? item : bounded(item)]),

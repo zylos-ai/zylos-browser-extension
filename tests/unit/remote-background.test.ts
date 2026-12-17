@@ -17,6 +17,8 @@ const executor = vi.hoisted(() => ({
     } => null,
   ),
   currentGrant: vi.fn((): null | { url: string; title: string } => null),
+  browserPageVersion: vi.fn(() => 'page-1'),
+  controlLossRevision: vi.fn(() => 0),
   diagnosticNavigationRevision: vi.fn(() => 0),
   execute: vi.fn(async (c: { op: string }, _deadline: number) => ({ ran: c.op })),
   onState: vi.fn(),
@@ -37,10 +39,15 @@ vi.mock('../../utils/browser-round', () => ({
     for (const action of actions) {
       active();
       try {
-        results.push(await call(action.method, action.params, id, action.timeoutMs));
+        const outcome = await call(action.method, action.params, id, action.timeoutMs);
+        results.push(
+          action.method === 'download-file'
+            ? { method: action.method, status: 'success', result: outcome }
+            : outcome,
+        );
       } catch (error: any) {
         // Like the real round: a refused field is a result, not a lost round.
-        if (error?.code !== 'SENSITIVE_INPUT') throw error;
+        if (!['SENSITIVE_INPUT', 'DOWNLOAD_DISABLED'].includes(error?.code)) throw error;
         results.push({ method: action.method, status: 'error', error: { code: error.code } });
       }
     }
@@ -709,8 +716,8 @@ describe('decision transport background', () => {
     await flush();
     return ws.frames.findLast((frame) => frame.id === id);
   };
-  const taskStartSetup = async (interrupt = false, resume = false) => {
-    const ws = await bootConnected(false, interrupt, true, resume, false, false, true);
+  const taskStartSetup = async (interrupt = false, resume = false, attachments = false) => {
+    const ws = await bootConnected(attachments, interrupt, true, resume, false, false, true);
     chrome.tabs.get = vi.fn(async (id: number) => ({
       id,
       windowId: 1,
@@ -2993,6 +3000,119 @@ describe('decision transport background', () => {
     bytes: 5,
     data: 'aGVsbG8=',
   };
+  it('delivers a requested download from an already authorized Agent task without panel input', async () => {
+    const ws = await taskStartSetup(false, false, true);
+    expect(await requestStart(ws, { ...startInput, prompt: 'Download sales.csv' })).toMatchObject({
+      result: { status: 'started' },
+    });
+    await respond(ws, ws.last('agent-request')!, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://example.com' } }],
+    });
+    executor.currentGrant.mockReturnValue({ title: 'Example', url: 'https://example.com' });
+    executor.execute.mockResolvedValueOnce({ ran: 'download-file', file } as any);
+    await respond(
+      ws,
+      ws.last('agent-request')!,
+      {
+        kind: 'actions',
+        actions: [{ method: 'download-file', params: { ref: '@12345678-e1', mode: 'link' } }],
+      },
+      2,
+    );
+    expect(ws.last('agent-request')!.execution).toMatchObject({
+      results: [{ status: 'success', result: { file } }],
+    });
+  });
+  it('binds a local one-time download to the current recipient and discards unacknowledged files on disconnect', async () => {
+    const ws = await bootConnected(true, false, true, true);
+    expect(await state()).not.toHaveProperty('downloadRecipient');
+    expect((await ask({ type: 'remote-chat-send', text: 'export' })).ok).toBe(true);
+    const initial = ws.last('agent-request')!;
+    await respond(ws, initial, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://example.com' } }],
+    });
+    executor.currentGrant.mockReturnValue({ title: 'Example', url: 'https://example.com' });
+    executor.execute.mockResolvedValueOnce({ ran: 'download-file', file } as any);
+    const decision = {
+      kind: 'actions',
+      actions: [{ method: 'download-file', params: { ref: '@12345678-e1', mode: 'button' } }],
+    };
+    await respond(ws, ws.last('agent-request')!, decision, 2);
+    expect(ws.last('agent-request')!.execution).toMatchObject({
+      results: [{ status: 'success', result: { file } }],
+    });
+    expect(JSON.stringify(storage)).not.toContain(file.data);
+    expect(JSON.stringify(broadcasts)).not.toContain(file.data);
+    await respond(ws, ws.last('agent-request')!, decision, 3);
+    expect(ws.last('agent-request')!.execution).toMatchObject({
+      results: [{ status: 'error', error: { code: 'DOWNLOAD_DISABLED' } }],
+    });
+    expect(executor.execute).toHaveBeenCalledTimes(1);
+    ws.serverClose(1006);
+    await flush();
+    expect((await state()).loopActive).toBe(false);
+  });
+  it.each(['disabled', 'detached', 'changed'])('withholds a %s task download', async (scenario) => {
+    const ws = await bootConnected(scenario !== 'disabled');
+    expect((await ask({ type: 'remote-chat-send', text: 'export' })).ok).toBe(true);
+    const initial = ws.last('agent-request')!;
+    await respond(ws, initial, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://example.com' } }],
+    });
+    executor.currentGrant.mockReturnValue({ title: 'Example', url: 'https://example.com' });
+    executor.execute.mockImplementationOnce(async () => {
+      if (scenario === 'detached') executor.controlLossRevision.mockReturnValueOnce(1);
+      if (scenario === 'changed') executor.browserPageVersion.mockReturnValueOnce('other');
+      return { ran: 'download-file', file };
+    });
+    await respond(
+      ws,
+      ws.last('agent-request')!,
+      {
+        kind: 'actions',
+        actions: [{ method: 'download-file', params: { ref: '@12345678-e1', mode: 'link' } }],
+      },
+      2,
+    );
+    expect(ws.last('agent-request')!.execution).toMatchObject({
+      results: [{ status: 'error', error: { code: 'DOWNLOAD_DISABLED' } }],
+    });
+    expect(JSON.stringify(ws.frames)).not.toContain(file.data);
+    if (scenario === 'disabled') expect(executor.execute).not.toHaveBeenCalled();
+  });
+  it('does not send a download whose page changed after it was taken (wire-boundary check)', async () => {
+    const ws = await bootConnected(true);
+    expect((await ask({ type: 'remote-chat-send', text: 'export' })).ok).toBe(true);
+    await respond(ws, ws.last('agent-request')!, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://example.com' } }],
+    });
+    executor.currentGrant.mockReturnValue({ title: 'Example', url: 'https://example.com' });
+    const before = ws.frames.filter((f: any) => f.type === 'agent-request').length;
+    executor.execute.mockImplementationOnce(async () => {
+      // The page moves on after the result was accepted, before the round is sent.
+      // First read after the action: the post-dispatch check (still the same
+      // page). Next read: the wire-boundary check, after the page moved on.
+      let reads = 0;
+      executor.browserPageVersion.mockImplementation(() => (++reads >= 2 ? 'other' : 'page-1'));
+      return { ran: 'download-file', file } as any;
+    });
+    await respond(
+      ws,
+      ws.last('agent-request')!,
+      {
+        kind: 'actions',
+        actions: [{ method: 'download-file', params: { ref: '@12345678-e1', mode: 'link' } }],
+      },
+      2,
+    );
+    await flush();
+    expect(JSON.stringify(ws.frames)).not.toContain(file.data);
+    expect(ws.frames.filter((f: any) => f.type === 'agent-request').length).toBe(before);
+  });
   it('refuses binary attachments on an older Remote before writing chat history', async () => {
     const ws = await bootConnected();
     expect(

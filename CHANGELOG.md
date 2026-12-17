@@ -2,6 +2,52 @@
 
 ## [Unreleased]
 
+### Added
+
+- Share one requested file download (any type) with the Agent during a panel or
+  authorized Agent-started task without an extra prompt (OPENM-1133). Supported exports are
+  same-origin direct links and buttons that create a Blob during the click.
+  Extensionless links marked for download can use a single server-provided
+  attachment filename, including UTF-8 names.
+  Chrome keeps the download and Remote provides a task-scoped file.
+  Remotes with chunked uploads (`upload-chunks-v1`) receive network captures,
+  page-built Blob exports and link downloads as a bounded stream, up to the
+  Remote-advertised maximum (default 128 MiB); older Remotes keep the
+  single-message limit of about 5 MiB.
+- Button-mode downloads also accept an attachment at the end of a redirect
+  chain started by the click's same-origin main-frame request, even on another
+  origin (for example GitHub archives redirected to codeload), when the final
+  URL is an interactive site without credentials. Unrelated cross-origin
+  responses are never captured.
+- Button-mode capture applies the site rules to every captured response URL,
+  same-origin ones included, so denied paths such as `/billing/...` on an
+  interactive origin are never delivered. A second file that arrives before
+  capture stops makes the click ambiguous; nothing is delivered. A file without
+  a declared size is reported as larger than the limit, not by a partial byte
+  count. A completed upload that is not delivered is discarded on Remote at once when
+  delivery is refused, and otherwise at the latest when the task ends (or after
+  Remote's 10-minute unclaimed TTL).
+  A debugger detach during the command ends it with `STOPPED` (nothing shared).
+- Button-mode downloads end early: `DOWNLOAD_NOT_STARTED` about 5 s after a
+  click that starts no request, attachment or page-built file (about 20 s
+  after the last request ends), instead of waiting 150 s; pending requests
+  still get the full wait. `DOWNLOAD_NEW_TAB` about 1 s after the control opens
+  a new tab (for example a `target="_blank"` form), which cannot be captured;
+  such a tab is closed at once while still blank, cancelling its request so
+  the browser does not save a copy.
+- Button-mode downloads capture exports that open in a new tab
+  (`target="_blank"` forms, `formtarget`, `<base target>`, script
+  `form.submit()`, `<a target="_blank">`): during interception the page keeps
+  that one same-origin submission in the current tab for the agent's click
+  (within 10 s, once) and restores the attribute at once. If the response is
+  not a file, the navigation is aborted and the page stays unchanged
+  (`DOWNLOAD_NOT_FILE`). `window.open` and other cases keep `DOWNLOAD_NEW_TAB`.
+- Network captures no longer treat an encoded `Content-Length` (gzip etc.) as
+  the decoded size; such attachments (for example the BLS xlsx export) failed
+  with `DOWNLOAD_UNAVAILABLE`.
+- Link-mode downloads report a redirect as `DOWNLOAD_REDIRECTED` without
+  reading its target.
+
 ## [0.20.3] - 2026-12-11
 
 ### Added

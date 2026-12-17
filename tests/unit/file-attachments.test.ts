@@ -1,5 +1,9 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { readAttachmentFile, validateAttachmentFiles } from '../../utils/file-attachments';
+import {
+  readAttachmentFile,
+  validateAttachmentFiles,
+  mimeTypeForName,
+} from '../../utils/file-attachments';
 import { attachmentSchema } from '../../utils/attachments';
 
 const png =
@@ -98,4 +102,15 @@ test('a supported header that cannot be decoded is reported as an unreadable ima
     },
   );
   await expect(readAttachmentFile(file())).rejects.toThrow('imageReadFailed');
+});
+
+test.each([
+  ['report.pdf', '', 'application/pdf'],
+  ['export', '', 'application/octet-stream'],
+  ['data.custom', '', 'application/octet-stream'],
+  ['report', 'text/csv; charset=utf-8', 'text/csv'],
+  ['report.csv', 'application/octet-stream', 'text/csv'],
+  ['report.csv', 'not a type', 'text/csv'],
+])('derives a MIME type for %s from a name and declared type', (name, declared, expected) => {
+  expect(mimeTypeForName(name, declared)).toBe(expected);
 });
