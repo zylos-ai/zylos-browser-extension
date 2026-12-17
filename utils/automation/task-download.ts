@@ -368,9 +368,9 @@ export async function exportSpreadsheet(
             origin,
             raw,
             windowMs: NETWORK_WAIT_MS,
-            // A redirect chain begun by the click may end on another origin (for
-            // example a download host). That final URL must be allowed too.
-            allowRedirectTarget: (url) => siteAccessMode(url) === 'interactive',
+            // Every captured URL, same-origin or the end of a redirect chain on
+            // another origin (e.g. a download host), must pass the site rules.
+            allowUrl: (url) => siteAccessMode(url) === 'interactive',
             keptInTab: () => keptInTab,
             sink: (meta) => {
               if (meta.declaredBytes !== undefined && meta.declaredBytes > networkLimit)

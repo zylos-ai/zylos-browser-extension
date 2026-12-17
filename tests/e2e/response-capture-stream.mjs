@@ -50,6 +50,7 @@ globalThis.run = async (pageUrl, sinkUrl, buttonSelector) => {
     frameId: frameTree.frame.id,
     origin: new URL(pageUrl).origin,
     raw,
+    allowUrl: () => true,
     windowMs: 150000,
     sink: (meta) => ({
       chunk: async (bytes) => {

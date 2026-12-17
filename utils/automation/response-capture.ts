@@ -119,9 +119,9 @@ export class ResponseCapture {
       frameId: string;
       origin: string;
       raw: RawSend;
-      // Final URL check for an attachment reached by such a redirect chain on
-      // another origin (site access, scheme). Without it, only same-origin.
-      allowRedirectTarget?: (url: string) => boolean;
+      // Site check for the URL of every captured response, same-origin ones
+      // included: an interactive origin may still deny a path (/billing ...).
+      allowUrl: (url: string) => boolean;
       sink: (meta: CaptureMeta) => ChunkSink;
       // True when the page kept a new-tab submission or link of this click in
       // this tab. Its navigation must then deliver a file: any other final
@@ -209,16 +209,16 @@ export class ResponseCapture {
       parsed = new URL(url);
     } catch {}
     if (!parsed || !this.inWindow(params)) return false;
+    if (
+      !['https:', 'http:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      !this.options.allowUrl(parsed.href)
+    )
+      return false;
     if (parsed.origin === this.options.origin) return true;
     const from = params.redirectedRequestId;
-    return (
-      typeof from === 'string' &&
-      this.chain.has(from) &&
-      ['https:', 'http:'].includes(parsed.protocol) &&
-      !parsed.username &&
-      !parsed.password &&
-      !!this.options.allowRedirectTarget?.(parsed.href)
-    );
+    return typeof from === 'string' && this.chain.has(from);
   }
 
   private matches(params: any) {

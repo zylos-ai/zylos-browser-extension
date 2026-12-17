@@ -45,6 +45,7 @@ function harness(body = csv, chunk = 3, delay = false) {
     frameId: 'main',
     origin,
     raw,
+    allowUrl: () => true,
     windowMs: 1000,
     chunkBytes: chunk,
     sink: () => ({ chunk: (bytes) => void chunks.push(new TextDecoder().decode(bytes)) }),
@@ -211,6 +212,37 @@ describe('ResponseCapture', () => {
   });
 });
 
+describe('site rules for captured URLs', () => {
+  it('leaves a same-origin attachment on a path the site check denies', async () => {
+    const h = harness();
+    const seen: string[] = [];
+    (h.capture as any).options.allowUrl = (url: string) => (seen.push(url), !url.includes('/billing/'));
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event(
+      'Fetch.requestPaused',
+      paused('r1', { request: { url: origin + '/billing/invoices/export.csv', method: 'POST' } }),
+    );
+    await flush();
+    expect(seen).toEqual([origin + '/billing/invoices/export.csv']);
+    expect(h.methods()).toEqual(['Fetch.enable', 'Fetch.continueResponse']);
+    expect(h.capture.started).toBe(false);
+    expect(h.capture.result).toBeUndefined();
+    await h.capture.stop();
+  });
+  it('never captures URLs with credentials or a non-HTTP scheme, even same-origin', async () => {
+    for (const url of ['https://u:p@reports.test/export', 'blob:https://reports.test/x']) {
+      const h = harness();
+      await h.capture.start();
+      h.capture.arm();
+      h.capture.event('Fetch.requestPaused', paused('r1', { request: { url, method: 'GET' } }));
+      await flush();
+      expect(h.capture.started).toBe(false);
+      await h.capture.stop();
+    }
+  });
+});
+
 describe('redirect chains', () => {
   const redirect = (id: string, url: string, location: string, from?: string) =>
     paused(id, {
@@ -226,7 +258,7 @@ describe('redirect chains', () => {
     });
   function chained(allow = (_: string) => true) {
     const h = harness();
-    (h.capture as any).options.allowRedirectTarget = allow;
+    (h.capture as any).options.allowUrl = allow;
     return h;
   }
   it('captures a cross-origin attachment at the end of a chain begun by the click', async () => {
@@ -449,6 +481,21 @@ describe('button export over the network', () => {
     });
     return { send, raw, click };
   }
+  it('does not deliver a same-origin export from a path the site rules deny', async () => {
+    const { send, raw } = setup();
+    const click = vi.fn(async () => {
+      (globalThis as any).__emit(
+        'Fetch.requestPaused',
+        paused('r1', { request: { url: origin + '/billing/invoices/export.csv', method: 'POST' } }),
+      );
+    });
+    await expect(
+      exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+    ).rejects.toHaveProperty('code');
+    const methods = raw.mock.calls.map(([m]) => m);
+    expect(methods).not.toContain('Fetch.takeResponseBodyAsStream');
+    expect(methods).toContain('Fetch.continueResponse');
+  }, 30_000);
   it('delivers the page’s own attachment response without replaying it', async () => {
     const { send, raw, click } = setup();
     const result = await exportSpreadsheet(
