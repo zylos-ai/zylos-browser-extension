@@ -174,6 +174,20 @@ describe('ResponseCapture', () => {
     await h.capture.stop();
     expect(() => h.capture.result).toThrow(expect.objectContaining({ code: 'DOWNLOAD_AMBIGUOUS' }));
   });
+  it('blocks an attachment arriving during stop() without starting a capture', async () => {
+    const h = harness();
+    let sinks = 0;
+    (h.capture as any).options.sink = () => (sinks++, { chunk: () => {} });
+    await h.capture.start();
+    h.capture.arm();
+    const stopping = h.capture.stop();
+    h.capture.event('Fetch.requestPaused', paused('r1'));
+    await stopping;
+    await flush();
+    expect(sinks).toBe(0);
+    expect(h.methods()).not.toContain('Fetch.takeResponseBodyAsStream');
+    expect(h.methods()).not.toContain('Fetch.continueResponse');
+  });
   it('rejects a short body against its declared length', async () => {
     const h = harness();
     await h.capture.start();

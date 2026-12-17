@@ -267,6 +267,13 @@ export class ResponseCapture {
       }
       return this.resume(params);
     }
+    // Stopping: start no new capture (no upload start/abort round trip). An
+    // attachment of this click is blocked, never left to the browser, and
+    // makes a capture already in progress ambiguous.
+    if (this.stopping && this.matches(params)) {
+      if (this.candidate) this.ambiguous = true;
+      return this.abort(id);
+    }
     // An attachment outside the rules is not ours. Leave it to the browser,
     // unless a capture is in progress: then a second file is ambiguous.
     if (!this.matches(params) && !this.candidate) return this.resume(params);
