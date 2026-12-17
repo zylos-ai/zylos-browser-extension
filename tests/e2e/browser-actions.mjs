@@ -103,6 +103,7 @@ const exportRequests = [];
 let csvRequests = 0;
 // POST exports: the page's own request is the only one; it must not be replayed.
 const postRequests = [];
+const edgeRequests = [];
 const bigBase = (await import('node:crypto')).randomBytes(1024 * 1024);
 const BIG_CHUNKS = Number(process.env.BIG_MIB || 100);
 const bigServed = {};
@@ -174,6 +175,16 @@ function fixture(url, port) {
       }
     }
     </script>`;
+  // Two origins on one server: 127.0.0.1 (the page) and localhost (other).
+  if (url === '/edge-export-fixture')
+    return `<!doctype html><meta charset="utf-8"><title>Edge exports</title>
+    <style>a, button { display: block; margin-bottom: 5px }</style>
+    <form method="post" action="/edge/new-tab" target="_blank"><button>New tab export</button></form>
+    <a href="/edge/archive">Redirected archive</a>
+    <a href="/edge/archive?link=1" download="archive.csv">Redirected link</a>
+    <button onclick="location.href='http://localhost:${port}/edge/other-archive'">Unrelated archive</button>
+    <button onclick="void 0">Inert button</button>
+    <script>window.alive = 1</script>`;
   if (url === '/export-fixture')
     return `<!doctype html><meta charset="utf-8">
     <style>a { display: block; width: fit-content; margin-bottom: 5px }</style>
@@ -512,6 +523,24 @@ try {
         '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="#168b83"/><path d="M22 9H10v14h12" fill="none" stroke="white" stroke-width="4"/></svg>',
       );
       return;
+    }
+    if (req.url.startsWith('/edge/')) {
+      edgeRequests.push(req.method + ' ' + req.headers.host.split(':')[0] + ' ' + req.url);
+      req.resume();
+      const attachment = (name) => {
+        res.setHeader('content-type', 'text/csv');
+        res.setHeader('content-disposition', `attachment; filename="${name}"`);
+        res.end(csvFixture);
+      };
+      // The extension closes the still-blank tab before this response arrives.
+      if (req.url === '/edge/new-tab') return void setTimeout(() => attachment('new tab.csv'), 700);
+      if (req.url.startsWith('/edge/archive')) {
+        res.writeHead(302, {
+          location: `http://localhost:${site.address().port}/edge/other-archive`,
+        });
+        return res.end();
+      }
+      if (req.url === '/edge/other-archive') return attachment('archive.csv');
     }
     if (req.url === '/redirect') {
       res.writeHead(302, { location: '/next?actual=redirected' });
@@ -1037,6 +1066,104 @@ try {
       await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
     }
   });
+  await check(
+    'task download edges: new tab, cross-origin redirect, unrelated origin, early end',
+    async () => {
+      const directory = path.join(profile, 'edge-downloads');
+      await fs.mkdir(directory);
+      await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+      const crypto = require('node:crypto');
+      const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+      try {
+        for (const [label, expected, requests, saved] of [
+          ['New tab export', 'DOWNLOAD_NEW_TAB', ['POST 127.0.0.1 /edge/new-tab'], []],
+          [
+            'Redirected archive',
+            'archive.csv',
+            ['GET 127.0.0.1 /edge/archive', 'GET localhost /edge/other-archive'],
+            [],
+          ],
+          [
+            'Unrelated archive',
+            'DOWNLOAD_UNAVAILABLE',
+            ['GET localhost /edge/other-archive'],
+            ['archive.csv'],
+          ],
+          ['Inert button', 'DOWNLOAD_NOT_STARTED', [], []],
+          // Link mode fetches one same-origin URL and never follows the redirect.
+          ['Redirected link', 'DOWNLOAD_REDIRECTED', ['GET 127.0.0.1 /edge/archive?link=1'], []],
+        ]) {
+          edgeRequests.length = 0;
+          let request = await askLoop('Share task edge export via ' + label);
+          const action = async (method, params) => {
+            await decision(request, { kind: 'actions', actions: [{ method, params }] });
+            request = await nextRound(request);
+            return request.request.execution;
+          };
+          await action('open', { url: url + 'edge-export-fixture' });
+          const ref = refIn(request, label);
+          const tabsBefore = (await cdp('Target.getTargets')).targetInfos.filter(
+            (t) => t.type === 'page',
+          );
+          const begun = Date.now();
+          const execution = await action('download-file', {
+            ref,
+            mode: label.endsWith('link') ? 'link' : 'button',
+          });
+          const elapsedMs = Date.now() - begun;
+          const receipt = execution.results[0];
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const pages = (await cdp('Target.getTargets')).targetInfos.filter(
+            (t) => t.type === 'page',
+          );
+          const files = await fs.readdir(directory);
+          const measurement = {
+            export: label,
+            elapsedMs,
+            requests: [...edgeRequests],
+            downloadDir: files,
+            tabsBefore: tabsBefore.length,
+            tabsAfter: pages.length,
+          };
+          assert.deepEqual(edgeRequests, requests, label + ' requests');
+          assert.equal(
+            pages.length,
+            tabsBefore.length,
+            label + ' tabs: ' + JSON.stringify(pages.map((t) => t.url)),
+          );
+          assert.ok(
+            pages.some((t) => t.url === url + 'edge-export-fixture'),
+            label + ' page url',
+          );
+          if (expected.startsWith('DOWNLOAD_')) {
+            assert.equal(receipt.error?.code, expected, label + ': ' + JSON.stringify(receipt));
+            measurement.error = receipt.error.code;
+          } else {
+            assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+            const file = receipt.result.file;
+            assert.equal(file.name, expected);
+            const bytes = await fs.readFile(file.path);
+            assert.deepEqual(bytes, Buffer.from(csvFixture));
+            Object.assign(measurement, {
+              file: file.name,
+              bytes: bytes.length,
+              sha256: sha(bytes),
+              serverSha256: sha(Buffer.from(csvFixture)),
+            });
+          }
+          if (label === 'Inert button') assert.ok(elapsedMs < 15000, 'early end: ' + elapsedMs);
+          if (label === 'New tab export') assert.ok(elapsedMs < 15000, 'new tab end: ' + elapsedMs);
+          assert.deepEqual(files, saved, label + ' download dir');
+          measurements.push(measurement);
+          console.log(JSON.stringify(measurement));
+          await finishLoop(request, 'Edge export checked');
+          for (const f of files) await fs.rm(path.join(directory, f));
+        }
+      } finally {
+        await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+      }
+    },
+  );
   await check('network observation finds links hidden in paginated JSON', async () => {
     let request = await askLoop('Find every link in the paginated list by observing its requests.');
     const action = async (method, params = {}) => {

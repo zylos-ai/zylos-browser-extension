@@ -7,6 +7,7 @@ import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
 import {
   BoundedSink,
+  ClickActivity,
   ResponseCapture,
   UploadSink,
   type CaptureResult,
@@ -18,6 +19,14 @@ import { uploadChannel } from '../upload-transport';
 // arrives long after the click. The blob path keeps its short window.
 export const NETWORK_WAIT_MS = 150_000;
 const BLOB_WAIT_MS = 20_000;
+// Early end when the click shows no sign of a download: no request at all
+// within EARLY_MS, or none in flight for QUIET_MS after the last one ended.
+// A pending request (a slow server export) keeps the full NETWORK_WAIT_MS.
+export const EARLY_MS = 5_000;
+export const QUIET_MS = BLOB_WAIT_MS;
+// Time after a new tab opened by the click before the command ends; the
+// clicked tab may still deliver the file in place.
+export const NEW_TAB_GRACE_MS = 1_000;
 
 // The whole file travels as Base64 inside one decision envelope. Remote's
 // WebSocket accepts 8 MiB per message and both sides cap one request's
@@ -44,6 +53,19 @@ function tooLarge(name: unknown, bytes: number, saved: boolean, limit = EXPORT_B
         ' Tell the owner and ask for a smaller export. Do not retry automatically.',
     ),
     { code: 'DOWNLOAD_TOO_LARGE' },
+  );
+}
+function failNewTab(closed: boolean): never {
+  throw Object.assign(
+    new Error(
+      'The control opened its result in a new browser tab. Files delivered to a new tab ' +
+        'cannot be captured, so nothing was shared. ' +
+        (closed
+          ? 'The new tab was still loading and was closed, so the browser should not save a copy.'
+          : 'The browser may keep a local download.') +
+        ' Do not repeat automatically. Tell the owner, or look for a direct download link.',
+    ),
+    { code: 'DOWNLOAD_NEW_TAB' },
   );
 }
 type PageStatus = { state: 'ready' | 'tooLarge' | 'invalid'; name: string; bytes: number };
@@ -154,6 +176,9 @@ export class DownloadReceipt {
       this.started.bytes = params.receivedBytes;
     }
   }
+  get pending() {
+    return !!this.started;
+  }
   get result() {
     if (this.invalid) fail();
     if (this.done && this.started && (this.oversize || this.started.bytes > this.limit))
@@ -211,10 +236,18 @@ export async function exportSpreadsheet(
   });
   const handle = monitor.result?.objectId;
   if (!monitor.exceptionDetails && typeof monitor.result?.value === 'string') {
-    let report: { tooLarge?: unknown; name?: unknown } = {};
+    let report: { tooLarge?: unknown; name?: unknown; redirected?: unknown } = {};
     try {
       report = JSON.parse(monitor.result.value);
     } catch {}
+    if (report.redirected === true)
+      throw Object.assign(
+        new Error(
+          'The link redirects, and link mode downloads only a direct same-origin file. ' +
+            'Nothing was fetched from the redirect target or saved. Use button mode on the same control.',
+        ),
+        { code: 'DOWNLOAD_REDIRECTED' },
+      );
     if (Number.isSafeInteger(report.tooLarge) && (report.tooLarge as number) > limit)
       tooLarge(report.name, report.tooLarge as number, false, limit);
   }
@@ -299,6 +332,9 @@ export async function exportSpreadsheet(
           origin,
           raw,
           windowMs: NETWORK_WAIT_MS,
+          // A redirect chain begun by the click may end on another origin (for
+          // example a download host). That final URL must be allowed too.
+          allowRedirectTarget: (url) => siteAccessMode(url) === 'interactive',
           sink: (meta) => {
             if (meta.declaredBytes !== undefined && meta.declaredBytes > networkLimit)
               tooLarge(meta.name, meta.declaredBytes, false, networkLimit);
@@ -315,12 +351,38 @@ export async function exportSpreadsheet(
           },
         })
       : undefined;
+  const activity = new ClickActivity();
   const listener = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
     if (source.tabId !== tabId || source.sessionId) return;
     receipt.event(method, params);
     capture?.event(method, params);
+    activity.event(method, params);
   };
   chrome.debugger.onEvent.addListener(listener);
+  // Tabs opened by the clicked tab during the command. Chrome lets extensions
+  // attach only after such a tab's first request has started, and CDP cannot
+  // intercept a request already in flight, so their responses are not capturable.
+  let clicking = false;
+  let opened: { id: number; at: number; closed: Promise<boolean> } | undefined;
+  const onCreated = (tab: chrome.tabs.Tab) => {
+    if (clicking && !opened && tab.openerTabId === tabId && tab.id !== undefined)
+      // Close it at once while it is still blank: its pending request is then
+      // cancelled before the browser can save the file.
+      opened = { id: tab.id, at: Date.now(), closed: closeIfBlank(tab.id) };
+  };
+  const tabEvents = mode === 'button' ? chrome.tabs?.onCreated : undefined;
+  tabEvents?.addListener(onCreated);
+  // Close only a tab this click opened that has not shown any content yet.
+  const closeIfBlank = async (id: number) => {
+    try {
+      const tab = await chrome.tabs.get(id);
+      if (tab.openerTabId !== tabId || !['', 'about:blank'].includes(tab.url ?? '')) return false;
+      await chrome.tabs.remove(id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   try {
     check();
     if (mode === 'link') {
@@ -331,6 +393,8 @@ export async function exportSpreadsheet(
         check();
         capture.arm();
       }
+      clicking = true;
+      activity.arm();
       await click();
     }
     const started = Date.now();
@@ -371,6 +435,18 @@ export async function exportSpreadsheet(
         break;
       }
       const elapsed = Date.now() - started;
+      if (mode === 'button' && !capture?.started && !capture?.waiting && !receipt.pending) {
+        if (opened && Date.now() - opened.at > NEW_TAB_GRACE_MS) failNewTab(await opened.closed);
+        // No sign of a download: fail early instead of waiting for the window.
+        if (!activity.pending && activity.idleMs() > (activity.seen ? QUIET_MS : EARLY_MS))
+          throw Object.assign(
+            new Error(
+              'No download started after the click: no file request, attachment or page-built ' +
+                'file appeared. Nothing was shared. Check the page state; do not repeat automatically.',
+            ),
+            { code: 'DOWNLOAD_NOT_STARTED' },
+          );
+      }
       // Without interception the blob window applies. With it, keep waiting for
       // a slow server export; a stream in progress is bounded by the command.
       if (elapsed > (capture ? NETWORK_WAIT_MS : BLOB_WAIT_MS) && !capture?.started)
@@ -468,6 +544,7 @@ export async function exportSpreadsheet(
     await capture?.stop();
     upload?.abort();
     chrome.debugger.onEvent.removeListener(listener);
+    tabEvents?.removeListener(onCreated);
     await invoke('discard').catch(() => {});
     await send('Runtime.releaseObject', { objectId: handle }).catch(() => {});
   }

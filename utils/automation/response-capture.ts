@@ -109,12 +109,18 @@ export class ResponseCapture {
   private queue: Promise<unknown> = Promise.resolve();
   private reading?: Promise<void>;
   private pending = new Set<string>();
+  // Fetch request ids of redirect responses in a chain that started with a
+  // same-origin main-frame navigation after the click.
+  private chain = new Set<string>();
 
   constructor(
     private options: {
       frameId: string;
       origin: string;
       raw: RawSend;
+      // Final URL check for an attachment reached by such a redirect chain on
+      // another origin (site access, scheme). Without it, only same-origin.
+      allowRedirectTarget?: (url: string) => boolean;
       sink: (meta: CaptureMeta) => ChunkSink;
       windowMs: number;
       chunkBytes?: number;
@@ -172,25 +178,62 @@ export class ResponseCapture {
     }
   }
 
-  private matches(params: any) {
-    const url = params?.request?.url;
-    let origin = '';
-    try {
-      origin = new URL(url).origin;
-    } catch {}
+  private inWindow(params: any) {
     return (
       !this.stopping &&
       this.armedAt > 0 &&
       Date.now() - this.armedAt <= this.options.windowMs &&
       params.frameId === this.options.frameId &&
-      params.resourceType === 'Document' &&
-      origin === this.options.origin &&
-      isAttachment(params.responseStatusCode, params.responseHeaders)
+      params.resourceType === 'Document'
     );
+  }
+
+  // A response belongs to this click when its main-frame request is same-origin,
+  // or when it ends a redirect chain whose first request was. Unrelated
+  // responses from other origins never qualify.
+  private ours(params: any) {
+    const url = params?.request?.url;
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(url);
+    } catch {}
+    if (!parsed || !this.inWindow(params)) return false;
+    if (parsed.origin === this.options.origin) return true;
+    const from = params.redirectedRequestId;
+    return (
+      typeof from === 'string' &&
+      this.chain.has(from) &&
+      ['https:', 'http:'].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password &&
+      !!this.options.allowRedirectTarget?.(parsed.href)
+    );
+  }
+
+  private matches(params: any) {
+    return this.ours(params) && isAttachment(params.responseStatusCode, params.responseHeaders);
   }
 
   private async paused(params: any) {
     const id: string = params.requestId;
+    const status = params.responseStatusCode;
+    if (
+      typeof status === 'number' &&
+      status >= 300 &&
+      status < 400 &&
+      !params.responseErrorReason &&
+      // A chain root has no predecessor; later hops must continue a known chain.
+      (params.redirectedRequestId === undefined
+        ? (() => {
+            try {
+              return new URL(params.request?.url).origin === this.options.origin;
+            } catch {
+              return false;
+            }
+          })() && this.inWindow(params)
+        : this.chain.has(params.redirectedRequestId) && this.inWindow(params))
+    )
+      this.chain.add(id);
     if (!isAttachment(params.responseStatusCode, params.responseHeaders))
       return this.resume(params);
     // An attachment outside the rules is not ours. Leave it to the browser,
@@ -251,6 +294,10 @@ export class ResponseCapture {
 
   // Always call. Resolves every paused request before disabling interception:
   // Fetch.disable would otherwise release a held attachment to the browser.
+  get waiting() {
+    return this.pending.size > 0;
+  }
+
   async stop() {
     this.stopping = true;
     await this.reading?.catch(() => {});
@@ -325,5 +372,45 @@ export class UploadSink implements ChunkSink {
         () => {},
       );
     this.finished = true;
+  }
+}
+
+// Signs that a click is still producing a file: page requests started after the
+// click that have not finished. Network events come from the tab's own session.
+// Long-lived channels never finish and are not counted.
+const IGNORED_TYPES = new Set(['WebSocket', 'EventSource', 'Ping', 'Media', 'Manifest']);
+export class ClickActivity {
+  private armed = false;
+  private inflight = new Set<string>();
+  private last = 0;
+  private any = false;
+  constructor(private now = () => Date.now()) {}
+  arm() {
+    this.armed = true;
+    this.last = this.now();
+  }
+  event(method: string, params: any) {
+    if (!this.armed) return;
+    const id = params?.requestId;
+    if (typeof id !== 'string') return;
+    if (method === 'Network.requestWillBeSent') {
+      if (IGNORED_TYPES.has(params.type)) return;
+      this.inflight.add(id);
+      this.any = true;
+      this.last = this.now();
+    } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      if (this.inflight.delete(id)) this.last = this.now();
+    }
+  }
+  get pending() {
+    return this.inflight.size > 0;
+  }
+  // Milliseconds since the click (no request yet) or since the last request
+  // ended, while nothing is in flight.
+  idleMs() {
+    return this.pending ? 0 : this.now() - this.last;
+  }
+  get seen() {
+    return this.any;
   }
 }

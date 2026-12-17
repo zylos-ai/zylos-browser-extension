@@ -14,6 +14,20 @@
   page-built Blob exports and link downloads as a bounded stream, up to the
   Remote-advertised maximum (default 128 MiB); older Remotes keep the
   single-message limit of about 5 MiB.
+- Button-mode downloads also accept an attachment at the end of a redirect
+  chain started by the click's same-origin main-frame request, even on another
+  origin (for example GitHub archives redirected to codeload), when the final
+  URL is an interactive site without credentials. Unrelated cross-origin
+  responses are never captured.
+- Button-mode downloads end early: `DOWNLOAD_NOT_STARTED` about 5 s after a
+  click that starts no request, attachment or page-built file (about 20 s
+  after the last request ends), instead of waiting 150 s; pending requests
+  still get the full wait. `DOWNLOAD_NEW_TAB` about 1 s after the control opens
+  a new tab (for example a `target="_blank"` form), which cannot be captured;
+  such a tab is closed at once while still blank, cancelling its request so
+  the browser does not save a copy.
+- Link-mode downloads report a redirect as `DOWNLOAD_REDIRECTED` without
+  reading its target.
 
 ## [0.20.3] - 2026-12-11
 

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BoundedSink,
+  ClickActivity,
   ResponseCapture,
   dispositionName,
   isAttachment,
@@ -189,6 +190,123 @@ describe('ResponseCapture', () => {
   });
 });
 
+describe('redirect chains', () => {
+  const redirect = (id: string, url: string, location: string, from?: string) =>
+    paused(id, {
+      request: { url, method: 'GET' },
+      responseStatusCode: 302,
+      responseHeaders: [{ name: 'Location', value: location }],
+      ...(from ? { redirectedRequestId: from } : {}),
+    });
+  const zip = (id: string, url: string, from?: string) =>
+    paused(id, {
+      request: { url, method: 'GET' },
+      ...(from ? { redirectedRequestId: from } : {}),
+    });
+  function chained(allow = (_: string) => true) {
+    const h = harness();
+    (h.capture as any).options.allowRedirectTarget = allow;
+    return h;
+  }
+  it('captures a cross-origin attachment at the end of a chain begun by the click', async () => {
+    const h = chained();
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', redirect('r1', origin + '/archive', 'x', undefined));
+    h.capture.event('Fetch.requestPaused', redirect('r2', 'https://cdn.test/a', 'y', 'r1'));
+    h.capture.event('Fetch.requestPaused', zip('r3', 'https://dl.test/v1.zip', 'r2'));
+    await vi.waitFor(() => expect(h.capture.result).toMatchObject({ name: 'q4.csv' }));
+    await h.capture.stop();
+    expect(
+      h.calls.filter(([m]) => m === 'Fetch.continueResponse').map(([, p]) => p.requestId),
+    ).toEqual(['r1', 'r2']);
+    expect(h.calls.find(([m]) => m === 'Fetch.failRequest')![1].requestId).toBe('r3');
+  });
+  it.each([
+    ['an unrelated cross-origin attachment', [zip('r1', 'https://dl.test/v1.zip')]],
+    [
+      'a chain begun on another origin',
+      [redirect('r1', 'https://other.test/a', 'x'), zip('r2', 'https://dl.test/v1.zip', 'r1')],
+    ],
+    [
+      'a chain from an unknown request',
+      [redirect('r1', origin + '/a', 'x'), zip('r2', 'https://dl.test/v1.zip', 'r9')],
+    ],
+    [
+      'a chain in a subframe',
+      [
+        { ...redirect('r1', origin + '/a', 'x'), frameId: 'child' },
+        zip('r2', 'https://dl.test/v1.zip', 'r1'),
+      ],
+    ],
+    [
+      'a target with credentials',
+      [redirect('r1', origin + '/a', 'x'), zip('r2', 'https://u:p@dl.test/v1.zip', 'r1')],
+    ],
+  ])('leaves %s to the browser', async (_, events) => {
+    const h = chained();
+    await h.capture.start();
+    h.capture.arm();
+    for (const e of events) h.capture.event('Fetch.requestPaused', e);
+    await flush();
+    await flush();
+    expect(h.capture.started).toBe(false);
+    expect(h.methods()).not.toContain('Fetch.failRequest');
+    await h.capture.stop();
+  });
+  it('requires the final URL to pass the site check', async () => {
+    const seen: string[] = [];
+    const h = chained((url) => {
+      seen.push(url);
+      return false;
+    });
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', redirect('r1', origin + '/a', 'x'));
+    h.capture.event('Fetch.requestPaused', zip('r2', 'https://dl.test/v1.zip', 'r1'));
+    await flush();
+    await flush();
+    expect(seen).toEqual(['https://dl.test/v1.zip']);
+    expect(h.capture.started).toBe(false);
+    await h.capture.stop();
+  });
+  it('ignores redirects that happened before the click', async () => {
+    const h = chained();
+    await h.capture.start();
+    h.capture.event('Fetch.requestPaused', redirect('r1', origin + '/a', 'x'));
+    await flush();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', zip('r2', 'https://dl.test/v1.zip', 'r1'));
+    await flush();
+    await flush();
+    expect(h.capture.started).toBe(false);
+    await h.capture.stop();
+  });
+});
+
+describe('ClickActivity', () => {
+  it('tracks requests started after the click until they end', () => {
+    let now = 0;
+    const a = new ClickActivity(() => now);
+    a.event('Network.requestWillBeSent', { requestId: 'before', type: 'XHR' });
+    a.arm();
+    expect(a.seen).toBe(false);
+    now = 100;
+    a.event('Network.requestWillBeSent', { requestId: 'ws', type: 'WebSocket' });
+    expect(a.pending).toBe(false);
+    a.event('Network.requestWillBeSent', { requestId: 'x', type: 'Document' });
+    a.event('Network.loadingFinished', { requestId: 'before' });
+    expect(a.pending).toBe(true);
+    expect(a.idleMs()).toBe(0);
+    now = 400;
+    a.event('Network.loadingFailed', { requestId: 'x' });
+    now = 1400;
+    expect(a.seen).toBe(true);
+    expect(a.pending).toBe(false);
+    expect(a.idleMs()).toBe(1000);
+  });
+});
+
 describe('BoundedSink', () => {
   it('keeps at most the limit and only counts beyond it', () => {
     const sink = new BoundedSink(4);
@@ -208,7 +326,11 @@ describe('button export over the network', () => {
     vi.stubGlobal('chrome', {
       debugger: {
         onEvent: {
-          addListener: (fn: typeof listener) => (listener = fn),
+          addListener: (fn: typeof listener) => {
+            listener = fn;
+            (globalThis as any).__emit = (method: string, params: object) =>
+              fn({ tabId: 7 }, method, params);
+          },
           removeListener: vi.fn(),
         },
       },
@@ -281,6 +403,92 @@ describe('button export over the network', () => {
     expect(methods).not.toContain('IO.read');
     expect(methods).toContain('Fetch.failRequest');
     expect(methods.at(-1)).toBe('Fetch.disable');
+  });
+  it('fails early when the click starts no request, attachment or page file', async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, raw } = setup();
+      const task = exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        async () => {},
+        () => {},
+        raw,
+      );
+      const outcome = expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_NOT_STARTED' });
+      await vi.advanceTimersByTimeAsync(6_000);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps waiting while a request started by the click is pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, raw } = setup();
+      const emit = (method: string, params: object) => (globalThis as any).__emit(method, params);
+      const task = exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        async () => emit('Network.requestWillBeSent', { requestId: 'slow', type: 'Document' }),
+        () => {},
+        raw,
+      );
+      let settled = false;
+      task.catch(() => {}).finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled).toBe(false);
+      emit('Network.loadingFailed', { requestId: 'slow' });
+      const outcome = expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_NOT_STARTED' });
+      await vi.advanceTimersByTimeAsync(21_000);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('ends with DOWNLOAD_NEW_TAB and closes a still-blank tab opened by the click', async () => {
+    vi.useFakeTimers();
+    try {
+      const { send, raw } = setup();
+      const removed: number[] = [];
+      let created: (tab: object) => void = () => {};
+      (globalThis as any).chrome.tabs = {
+        onCreated: { addListener: (fn: any) => (created = fn), removeListener: vi.fn() },
+        get: async (id: number) => ({ id, openerTabId: 7, url: '' }),
+        remove: async (id: number) => void removed.push(id),
+      };
+      const task = exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        async () => {
+          created({ id: 99, openerTabId: 8 });
+          created({ id: 42, openerTabId: 7 });
+        },
+        () => {},
+        raw,
+      );
+      const outcome = expect(task).rejects.toMatchObject({
+        code: 'DOWNLOAD_NEW_TAB',
+        message: expect.stringContaining('was closed'),
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      await outcome;
+      expect(removed).toEqual([42]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('disables interception when the command is stopped while waiting', async () => {
     const { send, raw } = setup();

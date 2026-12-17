@@ -39,14 +39,17 @@ async function prepareExport(mode, limit, origin, href) {
     if (!needsName && !safeName.test(name)) return null;
     // A single same-origin request. Both the browser and the Agent receive this
     // exact Blob. Never follow redirects or replay a site's original export.
+    // A redirect is reported (opaque, target unread) so button mode can be used:
+    // it captures the browser's own redirect chain with the final URL checked.
     const response = await fetch(source.href, {
       mode: 'same-origin',
       credentials: 'same-origin',
-      redirect: 'error',
+      redirect: 'manual',
       // Larger files (chunk-capable relay) get a longer transfer window.
       signal: AbortSignal.timeout(limit > 8 << 20 ? 120000 : 15000),
     });
     // Report only the name and size of an oversized file. Nothing is saved.
+    if (response.type === 'opaqueredirect') return JSON.stringify({ redirected: true });
     const tooLarge = (bytes) => JSON.stringify({ tooLarge: bytes, name: needsName ? null : name });
     const declared = Number(response.headers.get('content-length'));
     if (!response.body || response.status !== 200 || response.redirected || declared > limit) {
