@@ -3,7 +3,7 @@
 // Never read a disk path, a previous download or an agent-supplied URL.
 async function prepareExport(mode, limit, origin, href) {
   if (!this.isConnected || window !== top || location.origin !== origin) return null;
-  let file, url, name, restore, closed;
+  let file, url, name, restore, closed, status, adopt;
   const target = this;
   const download = mode === 'link' ? target.getAttribute('download') : null;
   const unchanged = () =>
@@ -91,41 +91,160 @@ async function prepareExport(mode, limit, origin, href) {
     file = new Blob(parts, { type: type || '' });
     url = URL.createObjectURL(file);
   } else {
-    // Bind to one trusted click on this element. If multiple Blobs are created,
-    // attribution is uncertain. Keep the original download behavior untouched.
+    // Bind to one trusted click on this element. From that click until the
+    // first page-triggered download (or the window ends), observe Blobs the page
+    // creates and anchor downloads of blob:/data: URLs, including those started
+    // after an await or a timer. The download is suppressed: the file goes to
+    // the Agent only, never to the owner's disk. Exactly one download may occur.
     let clickEvent,
-      count = 0;
+      triggers = 0,
+      created = [];
     const onClick = (e) => {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted) {
+        // A connected anchor clicked by script: suppress our candidate here too.
+        if (clickEvent && intercept(e.target, e)) e.preventDefault();
+        return;
+      }
       if (clickEvent || !e.composedPath().includes(target)) return discard();
       clickEvent = e;
-      setTimeout(restore, 0);
     };
     const descriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
-    if (typeof descriptor?.value !== 'function' || !descriptor.configurable) return null;
+    const clickDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'click');
+    const dispatchDescriptor = Object.getOwnPropertyDescriptor(
+      EventTarget.prototype,
+      'dispatchEvent',
+    );
+    if (
+      typeof descriptor?.value !== 'function' ||
+      !descriptor.configurable ||
+      typeof clickDescriptor?.value !== 'function' ||
+      !clickDescriptor.configurable ||
+      typeof dispatchDescriptor?.value !== 'function' ||
+      !dispatchDescriptor.configurable
+    )
+      return null;
+    const decodeData = (href) => {
+      const comma = href.indexOf(',');
+      if (comma < 0) return null;
+      const meta = href.slice(5, comma);
+      const payload = href.slice(comma + 1);
+      const base64 = /;base64$/i.test(meta);
+      const type = meta.split(';')[0].trim().toLowerCase();
+      if ((base64 ? Math.floor((payload.length * 3) / 4) - 2 : payload.length / 3) > limit)
+        return { tooLarge: base64 ? Math.floor((payload.length * 3) / 4) : payload.length };
+      try {
+        if (base64) {
+          const binary = atob(decodeURIComponent(payload));
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          return { blob: new Blob([bytes], { type }) };
+        }
+        return { blob: new Blob([decodeURIComponent(payload)], { type }) };
+      } catch {
+        return null;
+      }
+    };
+    // Returns true when this anchor click is the observed download (suppress it).
+    function intercept(anchor, event) {
+      if (closed || !clickEvent || !(anchor instanceof HTMLAnchorElement)) return false;
+      if (event && event.type !== 'click') return false;
+      if (!anchor.hasAttribute('download')) return false;
+      const link = anchor.href;
+      let blob;
+      if (link.startsWith('blob:')) {
+        blob = created.find((entry) => entry.url === link)?.blob;
+        // A Blob made before the agent's click is not attributable to it.
+        if (!blob) return false;
+      } else if (link.startsWith('data:')) {
+        const decoded = decodeData(link);
+        if (decoded?.tooLarge) blob = { size: decoded.tooLarge };
+        else blob = decoded?.blob;
+        if (!blob) {
+          triggers++;
+          file = null;
+          return true;
+        }
+      } else return false;
+      if (++triggers === 1) {
+        name = anchor.getAttribute('download') || 'download';
+        url = link.startsWith('blob:') ? link : '';
+        file = blob;
+      } else file = null;
+      return true;
+    }
     function capture(blob) {
       const generated = Reflect.apply(descriptor.value, this, arguments);
-      // Ignore unrelated work after this click handler, including downloads
-      // initiated by background timers. Keep a true Blob even after revocation.
-      if (!closed && clickEvent?.eventPhase && blob instanceof Blob) {
-        if (++count === 1 && blob.size > 0 && blob.size <= limit) {
-          url = generated;
-          file = Blob.prototype.slice.call(blob, 0, limit + 1);
-        } else file = null;
-      }
+      // Keep a true Blob even after revocation. Only Blobs created after the
+      // agent's click count; earlier ones are not attributable to it.
+      if (!closed && clickEvent && blob instanceof Blob && created.length < 64)
+        created.push({
+          url: generated,
+          blob: Blob.prototype.slice.call(blob, 0, limit + 1, blob.type),
+        });
       return generated;
+    }
+    function click() {
+      if (intercept(this)) return;
+      return Reflect.apply(clickDescriptor.value, this, arguments);
+    }
+    function dispatchEvent(event) {
+      if (event instanceof Event && intercept(this, event)) {
+        // Detached anchors never reach the window listener.
+        return false;
+      }
+      return Reflect.apply(dispatchDescriptor.value, this, arguments);
     }
     restore = () => {
       window.removeEventListener('click', onClick, true);
       if (Object.getOwnPropertyDescriptor(URL, 'createObjectURL')?.value === capture)
         Object.defineProperty(URL, 'createObjectURL', descriptor);
+      if (Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'click')?.value === click)
+        Object.defineProperty(HTMLElement.prototype, 'click', clickDescriptor);
+      if (
+        Object.getOwnPropertyDescriptor(EventTarget.prototype, 'dispatchEvent')?.value ===
+        dispatchEvent
+      )
+        Object.defineProperty(EventTarget.prototype, 'dispatchEvent', dispatchDescriptor);
+      created = [];
     };
     Object.defineProperty(URL, 'createObjectURL', { ...descriptor, value: capture });
+    Object.defineProperty(HTMLElement.prototype, 'click', { ...clickDescriptor, value: click });
+    Object.defineProperty(EventTarget.prototype, 'dispatchEvent', {
+      ...dispatchDescriptor,
+      value: dispatchEvent,
+    });
     window.addEventListener('click', onClick, true);
+    status = () => {
+      if (!triggers) return null;
+      if (triggers > 1 || !file) return { state: 'invalid' };
+      if (file.size > limit) return { state: 'tooLarge', bytes: file.size, name };
+      if (!file.size) return { state: 'invalid' };
+      return { state: 'ready', bytes: file.size, name };
+    };
+    // A download the hooks missed (e.g. location = blob:) is saved by the
+    // browser; adopt it only if it is the single Blob created after the click.
+    adopt = () => {
+      if (triggers || created.length !== 1) return null;
+      triggers = 1;
+      url = created[0].url;
+      file = created[0].blob;
+      return url;
+    };
   }
-  const timeout = setTimeout(discard, 30000);
-  return async function (op) {
+  const timeout = setTimeout(discard, mode === 'link' ? 30000 : 160000);
+  return async function (op, offset) {
     if (closed) return null;
+    if (op === 'status') return status ? status() : null;
+    // One bounded chunk of the observed file, Base64. The caller assembles.
+    if (op === 'chunk') {
+      if (!status || status()?.state !== 'ready' || !Number.isSafeInteger(offset) || offset < 0)
+        return null;
+      const part = new Uint8Array(await file.slice(offset, offset + 786432).arrayBuffer());
+      let binary = '';
+      for (let i = 0; i < part.length; i += 8192)
+        binary += String.fromCharCode(...part.subarray(i, i + 8192));
+      return btoa(binary);
+    }
     if (op === 'save' && mode === 'link') {
       if (!unchanged()) return null;
       const link = document.createElement('a');
@@ -134,7 +253,7 @@ async function prepareExport(mode, limit, origin, href) {
       link.click();
       return true;
     }
-    if (op === 'source') return file ? url : null;
+    if (op === 'source') return adopt ? adopt() : file ? url : null;
     try {
       if (op !== 'read' || !file || file.size > limit) return null;
       const bytes = new Uint8Array(await file.arrayBuffer());

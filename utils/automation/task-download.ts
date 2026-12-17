@@ -39,6 +39,7 @@ function tooLarge(name: unknown, bytes: number, saved: boolean): never {
     { code: 'DOWNLOAD_TOO_LARGE' },
   );
 }
+type PageStatus = { state: 'ready' | 'tooLarge' | 'invalid'; name: string; bytes: number };
 type Receipt = { name: string; url: string; guid: string; bytes: number };
 export function downloadFile(receipt: Receipt, data: unknown) {
   const { name, bytes } = receipt;
@@ -183,11 +184,11 @@ export async function exportSpreadsheet(
       tooLarge(report.name, report.tooLarge as number, false);
   }
   if (monitor.exceptionDetails || !handle) fail();
-  const invoke = async (op: string) => {
+  const invoke = async (op: string, offset?: number) => {
     const response = await send('Runtime.callFunctionOn', {
       objectId: handle,
-      functionDeclaration: 'function(op){return this(op)}',
-      arguments: [{ value: op }],
+      functionDeclaration: 'function(op,offset){return this(op,offset)}',
+      arguments: [{ value: op }, { value: offset ?? null }],
       returnByValue: true,
       awaitPromise: true,
       ...(op === 'save' ? { userGesture: true } : {}),
@@ -234,8 +235,22 @@ export async function exportSpreadsheet(
     }
     const started = Date.now();
     let network: CaptureResult | undefined;
+    let page: PageStatus | undefined;
     while (true) {
       check();
+      // A page-built Blob/data URL download (after fetch/XHR, an await or a
+      // timer), suppressed in the page. Polled until the first download.
+      if (mode === 'button') {
+        const status = (await invoke('status')) as PageStatus | null;
+        check();
+        if (status) {
+          if (status.state === 'tooLarge') tooLarge(status.name, status.bytes, false);
+          if (status.state !== 'ready' || !Number.isSafeInteger(status.bytes)) fail();
+          if (capture?.started || receipt.result) fail();
+          page = status;
+          break;
+        }
+      }
       let captured;
       try {
         captured = capture?.result;
@@ -258,6 +273,29 @@ export async function exportSpreadsheet(
       if (elapsed > (capture ? NETWORK_WAIT_MS : BLOB_WAIT_MS) && !capture?.started)
         fail('DOWNLOAD_NOT_CONFIRMED');
       await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    if (page) {
+      if (page.bytes > EXPORT_BYTES) tooLarge(page.name, page.bytes, false);
+      // Hand the bytes over in bounded chunks; the page never sends it whole.
+      const pageSink = new BoundedSink(EXPORT_BYTES);
+      while (pageSink.bytes < page.bytes) {
+        const chunk = await invoke('chunk', pageSink.bytes);
+        check();
+        if (typeof chunk !== 'string' || !chunk) fail();
+        const binary = atob(chunk);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        await pageSink.chunk(bytes);
+      }
+      if (pageSink.overflow || pageSink.bytes !== page.bytes) fail();
+      // A second download or network attachment during the read is ambiguous.
+      if (receipt.result || capture?.started) fail();
+      const file = downloadFile(
+        { name: page.name, url: '', guid: '', bytes: page.bytes },
+        pageSink.base64(),
+      );
+      check();
+      return { downloaded: true, file };
     }
     if (network) {
       await capture!.stop();

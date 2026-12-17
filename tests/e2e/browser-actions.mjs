@@ -108,6 +108,9 @@ function fixture(url, port) {
     <form method="post" action="/post-export-big"><button>Big chunked export</button></form>
     <form method="post" action="/post-export-big?declared=1"><button>Big declared export</button></form>
     <button onclick="fetchExport()">Fetch export</button>
+    <button onclick="xhrExport()">XHR data export</button>
+    <button onclick="timerExport()">Timer export</button>
+    <button onclick="twoExports()">Two exports</button>
     <script>
     window.alive = 1;
     async function fetchExport() {
@@ -116,6 +119,43 @@ function fixture(url, port) {
       link.href = URL.createObjectURL(await response.blob());
       link.download = 'fetched.csv';
       link.click();
+    }
+    // XHR POST, then a base64 data: URL on a detached anchor via dispatchEvent.
+    function xhrExport() {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/fetch-export');
+      xhr.responseType = 'blob';
+      xhr.onload = () => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const link = document.createElement('a');
+          link.href = reader.result;
+          link.download = 'xhr.csv';
+          link.dispatchEvent(new MouseEvent('click'));
+        };
+        reader.readAsDataURL(xhr.response);
+      };
+      xhr.send('report=xhr');
+    }
+    function timerExport() {
+      setTimeout(() => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([${JSON.stringify(csvFixture)}], {type:'text/csv'}));
+        link.download = 'timer.csv';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+      }, 1500);
+    }
+    async function twoExports() {
+      const blob = await (await fetch('/fetch-export', { method: 'POST' })).blob();
+      for (const name of ['one.csv', 'two.csv']) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = name;
+        link.click();
+      }
     }
     </script>`;
   if (url === '/export-fixture')
@@ -135,7 +175,7 @@ function fixture(url, port) {
     <a href="http://localhost:${port}/sales.csv" download="other.csv">Other origin</a>
     <a href="/billing/sales.csv" download="restricted.csv">Restricted link</a>
     <button onclick="makeExport()">Export sales</button>
-    <button onclick="makeExport();window.URL.revokeObjectURL(window.URL.createObjectURL(new Blob(['other'])))">Ambiguous</button>
+    <button onclick="makeExport();makeExport()">Ambiguous</button>
     <script>
     function makeExport() {
       const link = document.createElement('a');
@@ -794,7 +834,11 @@ try {
         assert.equal(file.data, undefined);
         assert.equal(file.name, name);
         assert.deepEqual(await fs.readFile(file.path), bytes);
-        assert.deepEqual(await fs.readFile(path.join(directory, file.name)), bytes);
+        // Link mode saves the fetched copy; page-built button exports go to the
+        // Agent only.
+        if (mode === 'link')
+          assert.deepEqual(await fs.readFile(path.join(directory, file.name)), bytes);
+        else assert.equal((await fs.readdir(directory)).includes(file.name), false);
         const replay = await action('download-file', { ref, mode });
         assert.equal(replay.results[0].error.code, 'DOWNLOAD_DISABLED');
         await finishLoop(request, 'Spreadsheet verified');
@@ -825,10 +869,12 @@ try {
           'slow report.csv',
           ['/post-export-slow', 'GET /post-export-ready?id=slow'],
         ],
-        // fetch() + Blob link: not a navigation, so not intercepted. The Blob is
-        // created after an await, outside the click handler the Blob observer
-        // binds to, so it is refused and the browser keeps its own download.
-        ['Fetch export', 'unavailable', ['/fetch-export']],
+        // Page-built downloads after an await/timer: read in the page, the
+        // browser's own download suppressed.
+        ['Fetch export', 'fetched.csv', ['/fetch-export']],
+        ['XHR data export', 'xhr.csv', ['/fetch-export']],
+        ['Timer export', 'timer.csv', []],
+        ['Two exports', 'unavailable', ['/fetch-export']],
         ['Big chunked export', null, ['/post-export-big']],
         ['Big declared export', null, ['/post-export-big?declared=1']],
       ]) {
@@ -872,10 +918,8 @@ try {
         if (name === 'unavailable') {
           assert.equal(receipt.error?.code, 'DOWNLOAD_UNAVAILABLE', JSON.stringify(receipt));
           measurement.error = receipt.error.code;
-          measurement.downloadDir = await eventually(async () => {
-            const saved = await fs.readdir(directory);
-            return saved.includes('fetched.csv') && saved;
-          });
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          measurement.downloadDir = await fs.readdir(directory);
           files.splice(0, files.length, ...measurement.downloadDir);
         } else if (name) {
           assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
@@ -901,9 +945,8 @@ try {
           delete bigServed.declared;
           delete bigServed.chunked;
         }
-        // The browser saved nothing for network captures (Fetch export is a
-        // page Blob download: the browser keeps its own copy as before).
-        if (label !== 'Fetch export') assert.deepEqual(files, [], label + ' download dir');
+        // The browser saved nothing: files go to the Agent only.
+        assert.deepEqual(files, [], label + ' download dir');
         const calls = await workerEval('debuggerCalls.filter((m) => /^(Fetch|IO)\\./.test(m))');
         measurement.fetchCalls = [...new Set(calls)];
         assert.equal(
