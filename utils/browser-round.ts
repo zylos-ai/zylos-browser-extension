@@ -433,6 +433,15 @@ async function executeRound(
         status: 'success',
         result: reads.has(action.method) ? { includedInObservation: true } : result,
       });
+      // Do not retain a file across a second browser operation or combine
+      // it with a large screenshot. Further actions require fresh refs.
+      if (action.method === 'download-file')
+        return {
+          mode: 'operating',
+          observation: { available: false, reason: 'Observe again for fresh refs.' },
+          results,
+          failed: false,
+        };
       if (reads.has(action.method)) suppliedObservation = result;
       else if (
         navigations.has(action.method) ||

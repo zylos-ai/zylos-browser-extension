@@ -115,6 +115,8 @@ import {
   currentControl,
   currentGrant,
   diagnosticNavigationRevision,
+  browserPageVersion,
+  controlLossRevision,
   initializeExecutor,
   networkObservationState,
   setNetworkObservationAllowed,
@@ -274,6 +276,35 @@ export function startRemoteBackground() {
   let closedShadowReady = false;
   let childFramesReady = false;
   let attachmentsReady = false;
+  // Bind one export attempt to each new task on its existing connection.
+  // Revoked or interrupted tasks cannot transfer that attempt to another task.
+  let downloadGrant:
+    | { taskId: string; recipient: string; revision: number; loss: number; attempted: boolean }
+    | undefined;
+  function bindTaskDownload(taskId: string) {
+    downloadGrant =
+      attachmentsReady && state.connected
+        ? {
+            taskId,
+            recipient: siteConnection(),
+            revision: siteAccessRevision(),
+            loss: controlLossRevision(),
+            attempted: false,
+          }
+        : undefined;
+  }
+  const downloadDelivery = new WeakMap<object, () => boolean>();
+  const canDownload = (taskId: string | undefined) =>
+    !!downloadGrant &&
+    taskId === downloadGrant.taskId &&
+    downloadGrant.recipient === siteConnection() &&
+    state.connected &&
+    attachmentsReady &&
+    !stopTaskPromise &&
+    !config.paused &&
+    downloadGrant.revision === siteAccessRevision() &&
+    downloadGrant.loss === controlLossRevision();
+
   let interruptReady = false;
   let sendingChat = false;
   // Persisted owner consent for Agent-started tasks; undefined means not allowed.
@@ -842,7 +873,19 @@ export function startRemoteBackground() {
       pruneAgentHistory(state.chat);
       activityChanged();
     },
-    send: (request) => send({ type: 'agent-request', ...request }),
+    send: (request) => {
+      if (canDownload(request.taskId) && !downloadGrant?.attempted)
+        request.execution.notice +=
+          ' Use download-file once for a requested spreadsheet on an interactive task page. No separate approval is needed.';
+      for (const item of request.execution.results ?? []) {
+        const outcome = item as { method?: string; status?: string; result?: object };
+        if (outcome?.method !== 'download-file' || outcome.status !== 'success') continue;
+        // Revalidate at the wire boundary, even if the round was interrupted.
+        if (!outcome.result || !downloadDelivery.get(outcome.result)?.()) return false;
+        downloadDelivery.delete(outcome.result);
+      }
+      return send({ type: 'agent-request', ...request });
+    },
     input: (input) => send({ type: 'agent-input', ...input }),
     record: (method, result) => {
       const taskId = loop.taskId;
@@ -899,6 +942,21 @@ export function startRemoteBackground() {
               checkedPage = await currentSiteDocument(bound.windowId).catch(() => null);
               assertActive();
             }
+            const permission = downloadGrant;
+            const downloading = method === 'download-file';
+            if (downloading) {
+              if (!permission || permission.attempted || !canDownload(taskId) || !bound)
+                throw taskStartError('DOWNLOAD_DISABLED');
+              permission.attempted = true;
+            }
+            const version = downloading ? browserPageVersion() : undefined;
+            const allowed = () =>
+              permission === downloadGrant &&
+              canDownload(taskId) &&
+              loop.taskId === taskId &&
+              version === browserPageVersion() &&
+              currentGrant()?.id === bound?.id &&
+              siteAccessMode(bound?.url) === 'interactive';
             const result = await dispatch(
               { method, params, requestId: id, timeoutMs, keyId: state.keyId },
               idem,
@@ -911,9 +969,15 @@ export function startRemoteBackground() {
                 assertActive();
                 if (hasUpdates()) throw taskStartError('OWNER_INPUT_REQUIRED');
                 if (!state.connected) throw taskStartError('EXT_OFFLINE');
+                if (downloading && !allowed()) throw taskStartError('DOWNLOAD_DISABLED');
               },
             );
             assertActive();
+            if (downloading) {
+              if (!allowed() || hasUpdates() || !result || typeof result !== 'object')
+                throw taskStartError('DOWNLOAD_DISABLED');
+              downloadDelivery.set(result, allowed);
+            }
             incidents?.end(incidentOperation, 'completed');
             endDiagnosticOperation(diagnosticOperation);
             step?.finish();
@@ -1045,6 +1109,7 @@ export function startRemoteBackground() {
         () => waitForTransport(assertActive),
       ),
     finish: async (text, status, taskId, notice, interruption) => {
+      downloadGrant = undefined;
       if (interruption) incidents?.trigger(detailedContext(), 'control-lost');
       // The page as the task leaves it (e.g. after a final click navigated it).
       noteTaskPage();
@@ -1140,6 +1205,7 @@ export function startRemoteBackground() {
     const taskId = loop.taskId;
     const removalInterruption = loop.selectedRecoveryInterruption;
     if (taskId) endDiagnosticTask(status, true);
+    downloadGrant = undefined;
     loop.cancel();
     wakeTransport();
     // Cancelled requests/steering must never be replayed after a local stop.
@@ -1310,6 +1376,7 @@ export function startRemoteBackground() {
   }
 
   function disconnect(reason: string) {
+    downloadGrant = undefined;
     stopNetworkObservation();
     clearTimeout(freshnessTimer);
     expireTransport = undefined;
@@ -1447,6 +1514,7 @@ export function startRemoteBackground() {
       if (gen === generation) sharing.revoke();
       if (gen !== generation) return;
       generation++;
+      downloadGrant = undefined;
       clearTimeout(freshnessTimer);
       expireTransport = undefined;
       state.connected = false;
@@ -1461,7 +1529,13 @@ export function startRemoteBackground() {
       const freshRetry = ev.code === 4005 && !freshRecoveryAttempted;
       if (freshRetry) freshRecoveryAttempted = true;
       reconnectBlocked = terminalClose && !freshRetry;
-      const recoverable = resumeReady && !terminalClose && !!resumeDescriptor();
+      // No retransmission of an unacknowledged file across connections.
+      const pendingFile = [...outbox.values()].some((frame) =>
+        (
+          frame.execution as { results?: Array<{ method?: string; status?: string }> } | undefined
+        )?.results?.some((item) => item?.method === 'download-file' && item.status === 'success'),
+      );
+      const recoverable = !pendingFile && resumeReady && !terminalClose && !!resumeDescriptor();
       if (recoverable) {
         if (!recoveryDeadline) {
           recoveryDeadline = Date.now() + recoveryWindowMs;
@@ -1872,6 +1946,7 @@ export function startRemoteBackground() {
               input.conversation && binding
                 ? { taskId: id, binding, conversation: input.conversation }
                 : undefined;
+            bindTaskDownload(id);
             loop.start(
               id,
               { role: 'user', content: [{ type: 'text', text: input.prompt }] },
@@ -1879,6 +1954,7 @@ export function startRemoteBackground() {
             );
             return { requestId: input.requestId, taskId: id, status: 'started' as const };
           } catch (error) {
+            if (downloadGrant?.taskId === id) downloadGrant = undefined;
             forgetPageContext(id);
             if (currentControl()?.sessionId === id)
               await release(true, false, 'panel_stop').catch(() => {});
@@ -2589,6 +2665,7 @@ export function startRemoteBackground() {
               let taskId: string;
               try {
                 taskId = loop.steer(id, m.message, context);
+                downloadGrant = undefined;
               } catch (error) {
                 forgetPageContext(id);
                 throw error;
@@ -2650,8 +2727,10 @@ export function startRemoteBackground() {
                   target: { ...target, connection: siteConnection() },
                 };
               }
+              bindTaskDownload(id);
               loop.start(id, m.message, context);
             } catch (error) {
+              downloadGrant = undefined;
               endDiagnosticTask('interrupted', true);
               throw error;
             }

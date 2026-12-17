@@ -1,3 +1,4 @@
+import { exportSpreadsheet } from './task-download';
 import { PageActions, type ElementRef, type Target } from './page-actions';
 import {
   diagnosticSend,
@@ -2561,11 +2562,17 @@ async function executeInternal(
   checkSession();
   const lease = grant;
   const startGeneration = generation;
+  const downloadRevision = command.op === 'download-file' ? siteAccessRevision() : undefined;
   let inputAcknowledged = false;
   const check = () => {
     checkSession();
     if (Date.now() > deadline) fail('COMMAND_EXPIRED');
     if (grant !== lease) stopped('grant_changed');
+    if (command.op === 'download-file') {
+      if (!options?.beforeInput || downloadRevision !== siteAccessRevision())
+        fail('DOWNLOAD_DISABLED');
+      options.beforeInput();
+    }
     if (generation !== startGeneration) fail('PAGE_CHANGED', '页面已变化，请重新 snapshot');
   };
   async function cdp<M extends keyof CdpResults>(
@@ -2806,6 +2813,37 @@ async function executeInternal(
         }
       : {}),
   });
+  if (command.op === 'download-file') {
+    check();
+    const { frame, objectId } = await actions.resolve(command.ref);
+    if (frame.parentId || frame.sessionId || frame.url !== lease.url) fail('DOWNLOAD_UNAVAILABLE');
+    await actions.assertEnabled(command.ref);
+    await actions.point({ ref: command.ref }, false);
+    let target = objectId;
+    if (command.mode === 'link') {
+      const { node } = await actionCdp('DOM.describeNode', { objectId });
+      const { executionContextId } = await actionCdp('Page.createIsolatedWorld', {
+        frameId: frame.id,
+      });
+      const { object } = await actionCdp('DOM.resolveNode', {
+        backendNodeId: node.backendNodeId,
+        executionContextId,
+        objectGroup: 'coco-browser',
+      });
+      if (!object?.objectId) fail('STALE_ELEMENT');
+      target = object.objectId;
+    }
+    return exportSpreadsheet(
+      command.mode,
+      lease.id,
+      frame.id,
+      lease.url,
+      target,
+      actionCdp,
+      () => actions.click({ ref: command.ref }),
+      check,
+    );
+  }
   let readiness:
     Awaited<ReturnType<typeof waitForStablePage>> | { status: string; note: string } | undefined;
   if (['snapshot', 'observe', 'find', 'inspect', 'wait-for-page'].includes(command.op)) {

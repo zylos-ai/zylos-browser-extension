@@ -74,6 +74,7 @@ export const diagnosticMethod = z.enum([
   'frames',
   'click',
   'click-and-copy',
+  'download-file',
   'network-start',
   'network-stop',
   'network-requests',

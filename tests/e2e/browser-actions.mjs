@@ -89,7 +89,39 @@ const privateNetworkFields = [
   'securityCode',
   'session_key',
 ];
+const csvFixture = 'product,count\nBlue,42\n';
+const xlsxFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xlsx'));
+const xlsFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xls'));
+const exportRequests = [];
+let csvRequests = 0;
 function fixture(url, port) {
+  if (url === '/export-fixture')
+    return `<!doctype html><meta charset="utf-8">
+    <style>a { display: block; width: fit-content; margin-bottom: 5px }</style>
+    <a href="/sales.csv" download="sales.csv">Download sales</a>
+    <a href="/sales.xlsx" download="sales.xlsx">Export workbook</a>
+    <a href="/sales.xls">Legacy workbook</a>
+    <a href="/export?report=daily" download>Daily export</a>
+    <a href="/export?report=international" download>International export</a>
+    <a href="/export?report=malformed" download>Invalid attachment</a>
+    <a href="/export?report=duplicate" download>Conflicting names</a>
+    <a href="/export?report=invalid" download>Malformed encoding</a>
+    <a href="/export?report=inline" download>Inline response</a>
+    <a href="/export?report=unmarked">Plain navigation</a>
+    <a href="http://localhost:${port}/sales.csv" download="other.csv">Other origin</a>
+    <a href="/billing/sales.csv" download="restricted.csv">Restricted link</a>
+    <button onclick="makeExport()">Export sales</button>
+    <button onclick="makeExport();window.URL.revokeObjectURL(window.URL.createObjectURL(new Blob(['other'])))">Ambiguous</button>
+    <script>
+    function makeExport() {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([${JSON.stringify(csvFixture)}], {type:'text/csv'}));
+      link.download = 'report.csv';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }
+    </script>`;
+
   if (url.startsWith('/hidden-link-list'))
     return `<!doctype html><meta charset="utf-8"><title>Hidden link list</title>
     <button id="next-page">下一页</button><ul id="records"></ul><p id="page" role="status"></p>
@@ -251,6 +283,40 @@ body{font:16px sans-serif;margin:20px}button,input,select{margin:5px;padding:8px
 }
 try {
   site = http.createServer((req, res) => {
+    if (req.url === '/sales.xls') {
+      res.setHeader('content-type', 'application/vnd.ms-excel');
+      return res.end(xlsFixture);
+    }
+    if (req.url.startsWith('/export?report=')) {
+      const report = req.url.split('=')[1];
+      exportRequests.push([req.method, report]);
+      res.setHeader('content-type', 'text/csv');
+      const headers = new Map([
+        ['daily', 'attachment; filename="daily sales.csv"'],
+        ['international', "attachment; filename*=UTF-8''" + encodeURIComponent('订单.csv')],
+        ['malformed', 'attachment; filename="../escape.csv"'],
+        ['duplicate', 'attachment; filename="first.csv"; filename="second.csv"'],
+        ['invalid', "attachment; filename*=UTF-8''broken%E0.csv"],
+        ['inline', 'inline; filename="inline.csv"'],
+      ]);
+      res.setHeader(
+        'content-disposition',
+        headers.get(report) ?? 'attachment; filename="other.csv"',
+      );
+      return res.end(csvFixture);
+    }
+    if (req.url === '/sales.xlsx') {
+      res.setHeader(
+        'content-type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      return res.end(xlsxFixture);
+    }
+    if (req.url === '/sales.csv' || req.url === '/billing/sales.csv') {
+      csvRequests++;
+      res.setHeader('content-type', 'text/csv');
+      return res.end(csvFixture);
+    }
     if (['/api/foreign-fixture', '/billing/network-fixture'].includes(req.url)) {
       res.setHeader('content-type', 'application/json');
       res.setHeader('access-control-allow-origin', '*');
@@ -331,6 +397,7 @@ try {
       // E2E_LANG=zh-CN renders the panel in Chinese for screenshots.
       ...(process.env.E2E_LANG ? [`--lang=${process.env.E2E_LANG}`] : []),
       '--headless=new',
+      '--use-mock-keychain',
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
@@ -578,6 +645,88 @@ try {
     );
     assert.equal((await panelState()).task, null);
   };
+  await check('task spreadsheet downloads', async () => {
+    const directory = path.join(profile, 'downloads');
+    await fs.mkdir(directory);
+    await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+    try {
+      for (const [mode, label, name, bytes] of [
+        ['link', 'Download sales', 'sales.csv', Buffer.from(csvFixture)],
+        ['link', 'Export workbook', 'sales.xlsx', xlsxFixture],
+        ['link', 'Legacy workbook', 'sales.xls', xlsFixture],
+        ['link', 'Daily export', 'daily sales.csv', Buffer.from(csvFixture)],
+        ['link', 'International export', '订单.csv', Buffer.from(csvFixture)],
+        ['link', 'Invalid attachment'],
+        ['link', 'Conflicting names'],
+        ['link', 'Malformed encoding'],
+        ['link', 'Inline response'],
+        ['link', 'Plain navigation'],
+        ['button', 'Export sales', 'report.csv', Buffer.from(csvFixture)],
+        ['link', 'Other origin'],
+        ['link', 'Restricted link'],
+        ['button', 'Ambiguous'],
+      ]) {
+        const text = 'Share task spreadsheet via ' + label;
+        await eventually(() => previewPanel("!!document.querySelector('#message')"));
+        assert.equal(await previewPanel("!!document.querySelector('.task-download input')"), false);
+        await previewPanel(`(()=>{
+          const input = document.querySelector('#message');
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(text)});
+          input.dispatchEvent(new Event('input',{bubbles:true}));
+        })()`);
+        await eventually(() => previewPanel("!document.querySelector('#send').disabled"));
+        await previewPanel("document.querySelector('#send').click()");
+        let request = await eventually(() =>
+          chatMessages.find((message) => message.text === text && message.request),
+        );
+
+        const action = async (method, params) => {
+          await decision(request, { kind: 'actions', actions: [{ method, params }] });
+          request = await nextRound(request);
+          return request.request.execution;
+        };
+        await action('open', { url: url + 'export-fixture' });
+        const ref = refIn(request, label);
+        const execution = await action('download-file', { ref, mode });
+        const receipt = execution.results[0];
+        assert.equal(csvRequests, 1);
+        if (!name) {
+          assert.equal(receipt.status, 'error', label);
+          assert.equal(
+            receipt.error.code,
+            'DOWNLOAD_UNAVAILABLE',
+            label + ': ' + JSON.stringify(receipt.error),
+          );
+          assert.equal(receipt.result, undefined);
+          measurements.push({ export: label, refused: receipt.error.code });
+          await finishLoop(request, 'Unsupported export');
+          continue;
+        }
+        assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+        const file = receipt.result.file;
+        assert.equal(file.fileReadRequired, true);
+        assert.equal(file.data, undefined);
+        assert.equal(file.name, name);
+        assert.deepEqual(await fs.readFile(file.path), bytes);
+        assert.deepEqual(await fs.readFile(path.join(directory, file.name)), bytes);
+        const replay = await action('download-file', { ref, mode });
+        assert.equal(replay.results[0].error.code, 'DOWNLOAD_DISABLED');
+        await finishLoop(request, 'Spreadsheet verified');
+        await eventually(async () => !(await fs.stat(file.path).catch(() => null)));
+        measurements.push({ export: label, name, matchedBytes: bytes.length, cleaned: true });
+      }
+      assert.deepEqual(exportRequests, [
+        ['GET', 'daily'],
+        ['GET', 'international'],
+        ['GET', 'malformed'],
+        ['GET', 'duplicate'],
+        ['GET', 'invalid'],
+        ['GET', 'inline'],
+      ]);
+    } finally {
+      await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+    }
+  });
   await check('network observation finds links hidden in paginated JSON', async () => {
     let request = await askLoop('Find every link in the paginated list by observing its requests.');
     const action = async (method, params = {}) => {

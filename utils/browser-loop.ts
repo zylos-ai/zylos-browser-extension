@@ -68,6 +68,7 @@ export const loopMethods = [
   'close-tab',
   'click',
   'click-and-copy',
+  'download-file',
   'network-start',
   'network-stop',
   'network-requests',
@@ -155,6 +156,8 @@ export const decisionSchema = z
   ])
   .superRefine((decision, ctx) => {
     if (decision.kind !== 'actions') return;
+    if (decision.actions.length > 1 && decision.actions.some((a) => a.method === 'download-file'))
+      ctx.addIssue({ code: 'custom', path: ['actions'], message: 'download-file must run alone.' });
     if (decision.actions.length > 1 && decision.actions.some((a) => a.method === 'read-page'))
       ctx.addIssue({ code: 'custom', path: ['actions'], message: 'read-page must run alone.' });
     decision.actions.slice(0, -1).forEach((action, i) => {
@@ -832,7 +835,8 @@ export class BrowserLoop {
       turn.recoveryResults = undefined;
     }
     turn.mode = result.mode;
-    turn.last = result;
+    // Only the observation is reused. Never retain export bytes for later notes.
+    turn.last = { ...result, results: [] };
     this.request(turn, result);
   }
   private endNotice(turn: Turn, notice: TaskNotice, status: 'blocked' | 'interrupted') {
