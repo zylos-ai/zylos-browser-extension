@@ -35,6 +35,7 @@ const DOWNLOAD_TYPES = new Set([
   'text/csv',
 ]);
 export const CHUNK_BYTES = 1024 * 1024;
+const LATE = Symbol('arrived after stop');
 
 function header(headers: Header[] | undefined, name: string) {
   const found = (headers ?? []).filter((h) => h.name.toLowerCase() === name);
@@ -166,7 +167,10 @@ export class ResponseCapture {
     const id = params?.requestId;
     if (typeof id !== 'string') return;
     this.pending.add(id);
-    this.queue = this.queue.then(() => this.paused(params)).catch(() => {});
+    // Judge a response by when it arrived, not when the queue reaches it: one
+    // that arrived before stop() still makes a second file ambiguous.
+    const arrived = { ...params, [LATE]: this.stopping };
+    this.queue = this.queue.then(() => this.paused(arrived)).catch(() => {});
   }
 
   private async resume(params: any) {
@@ -191,7 +195,7 @@ export class ResponseCapture {
 
   private inWindow(params: any) {
     return (
-      !this.stopping &&
+      !params[LATE] &&
       this.armedAt > 0 &&
       Date.now() - this.armedAt <= this.options.windowMs &&
       params.frameId === this.options.frameId &&
@@ -391,12 +395,14 @@ export class UploadSink implements ChunkSink {
     this.finished = true;
     return (await this.upload).finish();
   }
+  // Call when the file will not be delivered. Before finish() this stops the
+  // upload; after it, Remote discards the completed file.
   abort() {
-    if (!this.finished)
-      this.upload.then(
-        (u) => u.abort(),
-        () => {},
-      );
+    const finished = this.finished;
+    this.upload.then(
+      (u) => (finished ? u.discard() : u.abort()),
+      () => {},
+    );
     this.finished = true;
   }
 }

@@ -19,6 +19,13 @@
   origin (for example GitHub archives redirected to codeload), when the final
   URL is an interactive site without credentials. Unrelated cross-origin
   responses are never captured.
+- Button-mode capture applies the site rules to every captured response URL,
+  same-origin ones included, so denied paths such as `/billing/...` on an
+  interactive origin are never delivered. A second file that arrives before
+  capture stops makes the click ambiguous; nothing is delivered. A file without
+  a declared size is reported as larger than the limit, not by a partial byte
+  count. A completed upload that is not delivered is discarded on Remote at once.
+  A debugger detach during the command ends it with `STOPPED` (nothing shared).
 - Button-mode downloads end early: `DOWNLOAD_NOT_STARTED` about 5 s after a
   click that starts no request, attachment or page-built file (about 20 s
   after the last request ends), instead of waiting 150 s; pending requests

@@ -3083,6 +3083,36 @@ describe('decision transport background', () => {
     expect(JSON.stringify(ws.frames)).not.toContain(file.data);
     if (scenario === 'disabled') expect(executor.execute).not.toHaveBeenCalled();
   });
+  it('does not send a download whose page changed after it was taken (wire-boundary check)', async () => {
+    const ws = await bootConnected(true);
+    expect((await ask({ type: 'remote-chat-send', text: 'export' })).ok).toBe(true);
+    await respond(ws, ws.last('agent-request')!, {
+      kind: 'actions',
+      actions: [{ method: 'open', params: { url: 'https://example.com' } }],
+    });
+    executor.currentGrant.mockReturnValue({ title: 'Example', url: 'https://example.com' });
+    const before = ws.frames.filter((f: any) => f.type === 'agent-request').length;
+    executor.execute.mockImplementationOnce(async () => {
+      // The page moves on after the result was accepted, before the round is sent.
+      // First read after the action: the post-dispatch check (still the same
+      // page). Next read: the wire-boundary check, after the page moved on.
+      let reads = 0;
+      executor.browserPageVersion.mockImplementation(() => (++reads >= 2 ? 'other' : 'page-1'));
+      return { ran: 'download-file', file } as any;
+    });
+    await respond(
+      ws,
+      ws.last('agent-request')!,
+      {
+        kind: 'actions',
+        actions: [{ method: 'download-file', params: { ref: '@12345678-e1', mode: 'link' } }],
+      },
+      2,
+    );
+    await flush();
+    expect(JSON.stringify(ws.frames)).not.toContain(file.data);
+    expect(ws.frames.filter((f: any) => f.type === 'agent-request').length).toBe(before);
+  });
   it('refuses binary attachments on an older Remote before writing chat history', async () => {
     const ws = await bootConnected();
     expect(

@@ -8,6 +8,7 @@ import {
   isAttachment,
 } from '../../utils/automation/response-capture';
 import { exportSpreadsheet } from '../../utils/automation/task-download';
+import { UploadChannel, setUploadChannel, uploadAckSchema } from '../../utils/upload-transport';
 
 const origin = 'https://reports.test';
 const csv = 'x,y\n1,2\n';
@@ -162,6 +163,16 @@ describe('ResponseCapture', () => {
     expect(failed.sort()).toEqual(['r1', 'r2']);
     expect(h.methods()).not.toContain('Fetch.continueResponse');
     expect(h.methods().at(-1)).toBe('Fetch.disable');
+  });
+  it('a second attachment that arrived before stop() makes the first ambiguous', async () => {
+    const h = harness();
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', paused('r1'));
+    await vi.waitFor(() => expect(h.capture.result).toBeDefined());
+    h.capture.event('Fetch.requestPaused', paused('r2'));
+    await h.capture.stop();
+    expect(() => h.capture.result).toThrow(expect.objectContaining({ code: 'DOWNLOAD_AMBIGUOUS' }));
   });
   it('rejects a short body against its declared length', async () => {
     const h = harness();
@@ -496,6 +507,19 @@ describe('button export over the network', () => {
     expect(methods).not.toContain('Fetch.takeResponseBodyAsStream');
     expect(methods).toContain('Fetch.continueResponse');
   }, 30_000);
+  it('delivers nothing when a second attachment follows the first', async () => {
+    const { send, raw, click } = setup();
+    const inner = raw.getMockImplementation()!;
+    raw.mockImplementation(async (method: string) => {
+      const out = await inner(method);
+      if (method === 'IO.close')
+        (globalThis as any).__emit('Fetch.requestPaused', paused('r2'));
+      return out;
+    });
+    await expect(
+      exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+    ).rejects.toHaveProperty('code', 'DOWNLOAD_UNAVAILABLE');
+  });
   it('delivers the page’s own attachment response without replaying it', async () => {
     const { send, raw, click } = setup();
     const result = await exportSpreadsheet(
@@ -544,6 +568,31 @@ describe('button export over the network', () => {
     expect(methods).not.toContain('IO.read');
     expect(methods).toContain('Fetch.failRequest');
     expect(methods.at(-1)).toBe('Fetch.disable');
+  });
+  it('reports an undeclared size over the limit without a byte count', async () => {
+    const limits = { maxBytes: 4, chunkBytes: 4, window: 2 };
+    let channel!: UploadChannel;
+    const reply = (ack: object) =>
+      setTimeout(() => channel.frame(uploadAckSchema.parse({ type: 'upload-ack', ...ack })), 1);
+    channel = new UploadChannel((frame: any) => {
+      if (frame.type === 'upload-start')
+        reply({ ref: frame.ref, state: 'started', uploadId: 'u'.repeat(32), ...limits });
+      if (frame.type === 'upload-chunk')
+        reply({ uploadId: frame.uploadId, state: 'failed', code: 'UPLOAD_TOO_LARGE' });
+      return true;
+    }, limits);
+    setUploadChannel(channel);
+    try {
+      const { send, raw, click } = setup(attachment, 'x'.repeat(10));
+      await expect(
+        exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+      ).rejects.toMatchObject({
+        code: 'DOWNLOAD_TOO_LARGE',
+        message: expect.stringContaining('is larger than the 4-byte delivery limit'),
+      });
+    } finally {
+      setUploadChannel(undefined);
+    }
   });
   it('fails early when the click starts no request, attachment or page file', async () => {
     vi.useFakeTimers();

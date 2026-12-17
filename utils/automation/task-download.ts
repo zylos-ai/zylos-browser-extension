@@ -41,14 +41,23 @@ function fail(code = 'DOWNLOAD_UNAVAILABLE'): never {
 }
 // Name and size only. The file is not shared, so the Agent can ask the owner
 // for a smaller export. A button export may have saved a local copy.
-function tooLarge(name: unknown, bytes: number, saved: boolean, limit = EXPORT_BYTES): never {
+// `bytes` undefined: the size is unknown (no Content-Length), only that it
+// passed the limit while streaming.
+function tooLarge(
+  name: unknown,
+  bytes: number | undefined,
+  saved: boolean,
+  limit = EXPORT_BYTES,
+): never {
   const label =
     typeof name === 'string' && SAFE_NAME.test(name) && !looksLikeSecret(name)
       ? JSON.stringify(name)
       : 'The file';
   throw Object.assign(
     new Error(
-      `${label} is ${bytes} bytes, above the ${limit}-byte delivery limit, and was not shared.` +
+      (bytes === undefined
+        ? `${label} is larger than the ${limit}-byte delivery limit and was not shared.`
+        : `${label} is ${bytes} bytes, above the ${limit}-byte delivery limit, and was not shared.`) +
         (saved ? ' The browser may keep the local download.' : ' Nothing was saved.') +
         ' Tell the owner and ask for a smaller export. Do not retry automatically.',
     ),
@@ -344,6 +353,7 @@ export async function exportSpreadsheet(
         fail();
       }
       check();
+      delivered = true;
       // Remote resolves this reference to the verified file it received.
       return {
         type: 'file' as const,
@@ -358,6 +368,8 @@ export async function exportSpreadsheet(
     // export). Take that response from the page's own request instead of
     // replaying it; the browser does not save it.
     const networkLimit = limit;
+    // Set only when a delivered result references the upload.
+    let delivered = false;
     let sink: BoundedSink | undefined;
     let upload: UploadSink | undefined;
     let uploadName: { name: string; mimeType: string } | undefined;
@@ -465,8 +477,8 @@ export async function exportSpreadsheet(
         } catch (error) {
           const code = (error as { code?: string }).code;
           if (code === 'DOWNLOAD_TOO_LARGE') throw error;
-          if (code === 'UPLOAD_TOO_LARGE')
-            tooLarge(uploadName?.name, upload?.bytes ?? 0, false, networkLimit);
+          // Stopped while streaming: the bytes read so far are not the file size.
+          if (code === 'UPLOAD_TOO_LARGE') tooLarge(uploadName?.name, undefined, false, networkLimit);
           fail();
         }
         if (capture?.notFile && !captured) failNotFile();
@@ -498,19 +510,32 @@ export async function exportSpreadsheet(
           fail('DOWNLOAD_NOT_CONFIRMED');
         await new Promise((resolve) => setTimeout(resolve, 75));
       }
+      // A second file (attachment or browser download) may arrive while the
+      // first is finishing: deliver nothing when the click was ambiguous.
+      const single = () => {
+        try {
+          void capture?.result;
+        } catch {
+          fail();
+        }
+        if (network && receipt.result) fail();
+      };
       if (network && upload) {
         await capture!.stop();
         check();
+        single();
         if (network.bytes !== upload.bytes) fail();
-        let receipt;
+        let done;
         try {
-          receipt = await upload.finish();
+          done = await upload.finish();
         } catch (error) {
           if ((error as { code?: string }).code === 'UPLOAD_TOO_LARGE')
             tooLarge(network.name, network.bytes, false, networkLimit);
           fail();
         }
         check();
+        single();
+        delivered = true;
         // Remote resolves this reference to the verified file it received.
         return {
           downloaded: true,
@@ -518,9 +543,9 @@ export async function exportSpreadsheet(
             type: 'file' as const,
             id: crypto.randomUUID(),
             ...uploadName!,
-            bytes: receipt.bytes,
-            uploadId: receipt.uploadId,
-            sha256: receipt.sha256,
+            bytes: done.bytes,
+            uploadId: done.uploadId,
+            sha256: done.sha256,
           },
         };
       }
@@ -557,6 +582,7 @@ export async function exportSpreadsheet(
       if (network) {
         await capture!.stop();
         check();
+        single();
         if (!sink || sink.overflow || network.bytes !== sink.bytes)
           tooLarge(network.name, network.bytes, false);
         const data = sink.base64();
@@ -587,7 +613,7 @@ export async function exportSpreadsheet(
       return { downloaded: true, file };
     } finally {
       await capture?.stop();
-      upload?.abort();
+      if (!delivered) upload?.abort();
       chrome.debugger.onEvent.removeListener(listener);
       tabEvents?.removeListener(onCreated);
       await invoke('discard').catch(() => {});

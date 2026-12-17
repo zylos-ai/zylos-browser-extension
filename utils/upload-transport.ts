@@ -9,7 +9,8 @@
 //   upload-start {ref, name, mimeType, size?} -> upload-ack started {uploadId, chunkBytes, window}
 //   upload-chunk {uploadId, seq, data}        -> upload-ack chunk {seq}
 //   upload-end   {uploadId, bytes, sha256}    -> upload-ack complete
-//   upload-abort {uploadId, reason}           (no reply)
+//   upload-abort {uploadId, reason}           (no reply; also discards a completed,
+//                                             not yet delivered upload)
 //
 // At most `window` chunks are unacknowledged, so the extension never holds
 // more than window x chunkBytes of the file. Relays without the capability
@@ -193,6 +194,12 @@ export class Upload {
     if (result.bytes !== bytes || result.sha256 !== sha256)
       throw uploadError('UPLOAD_HASH_MISMATCH');
     return result;
+  }
+
+  // A completed upload that will not be delivered: Remote deletes it now
+  // instead of after its unclaimed-upload TTL.
+  discard() {
+    this.send({ type: 'upload-abort', uploadId: this.uploadId, reason: 'not-delivered' });
   }
 
   abort(reason = 'aborted') {

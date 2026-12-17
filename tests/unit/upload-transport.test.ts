@@ -157,4 +157,20 @@ describe('UploadSink', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(r.frames.at(-1)).toMatchObject({ type: 'upload-abort' });
   });
+  it('asks Remote to discard a completed upload that will not be delivered', async () => {
+    const r = relay();
+    const sink = new UploadSink(
+      () => r.channel.begin({ name: 'a.txt', mimeType: 'text/plain' }),
+      () => false,
+    );
+    await sink.chunk(new TextEncoder().encode('hello'));
+    await sink.finish();
+    sink.abort();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(r.frames.at(-1)).toMatchObject({
+      type: 'upload-abort',
+      uploadId: 'u'.repeat(32),
+      reason: 'not-delivered',
+    });
+  });
 });
