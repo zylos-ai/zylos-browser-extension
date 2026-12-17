@@ -33,6 +33,9 @@ async function prepareExport(mode, limit, origin, href) {
     // Extensionless report endpoints must be explicitly marked as downloads.
     // Do not probe ordinary navigation links or guess a filename from the query.
     const needsName = download === '' && !basename.includes('.');
+    // Without a download attribute, only a link whose path ends in a filename
+    // with an extension counts as a file. Plain navigation links are never fetched.
+    if (download === null && !/\.[^.]+$/.test(basename)) return null;
     if (!needsName && !safeName.test(name)) return null;
     // A single same-origin request. Both the browser and the Agent receive this
     // exact Blob. Never follow redirects or replay a site's original export.

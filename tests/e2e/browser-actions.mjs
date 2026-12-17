@@ -90,6 +90,7 @@ const privateNetworkFields = [
   'session_key',
 ];
 const csvFixture = 'product,count\nBlue,42\n';
+const pdfFixture = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
 const xlsxFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xlsx'));
 const xlsFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xls'));
 const exportRequests = [];
@@ -108,6 +109,7 @@ function fixture(url, port) {
     <a href="/export?report=invalid" download>Malformed encoding</a>
     <a href="/export?report=inline" download>Inline response</a>
     <a href="/export?report=unmarked">Plain navigation</a>
+    <a href="/files/manual.pdf">Product manual</a>
     <a href="http://localhost:${port}/sales.csv" download="other.csv">Other origin</a>
     <a href="/billing/sales.csv" download="restricted.csv">Restricted link</a>
     <button onclick="makeExport()">Export sales</button>
@@ -283,6 +285,10 @@ body{font:16px sans-serif;margin:20px}button,input,select{margin:5px;padding:8px
 }
 try {
   site = http.createServer((req, res) => {
+    if (req.url === '/files/manual.pdf') {
+      res.setHeader('content-type', 'application/pdf');
+      return res.end(pdfFixture);
+    }
     if (req.url === '/sales.xls') {
       res.setHeader('content-type', 'application/vnd.ms-excel');
       return res.end(xlsFixture);
@@ -661,6 +667,7 @@ try {
         ['link', 'Malformed encoding'],
         ['link', 'Inline response'],
         ['link', 'Plain navigation'],
+        ['link', 'Product manual', 'manual.pdf', pdfFixture],
         ['button', 'Export sales', 'report.csv', Buffer.from(csvFixture)],
         ['link', 'Other origin'],
         ['link', 'Restricted link'],
