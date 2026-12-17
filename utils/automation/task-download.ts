@@ -115,6 +115,7 @@ export class DownloadReceipt {
   constructor(
     private frameId: string,
     private origin: string,
+    private limit = EXPORT_BYTES,
   ) {}
   event(method: string, params: any) {
     if (method === 'Page.downloadWillBegin') {
@@ -140,7 +141,7 @@ export class DownloadReceipt {
       return;
     if (params.state === 'canceled') this.invalid = true;
     // Wait for completion to report the final size of an oversized file.
-    if (params.receivedBytes > EXPORT_BYTES) this.oversize = true;
+    if (params.receivedBytes > this.limit) this.oversize = true;
     if (params.state === 'completed') {
       if (
         this.done ||
@@ -155,8 +156,8 @@ export class DownloadReceipt {
   }
   get result() {
     if (this.invalid) fail();
-    if (this.done && this.started && (this.oversize || this.started.bytes > EXPORT_BYTES))
-      tooLarge(this.started.name, this.started.bytes, true);
+    if (this.done && this.started && (this.oversize || this.started.bytes > this.limit))
+      tooLarge(this.started.name, this.started.bytes, true, this.limit);
     return this.done ? this.started : undefined;
   }
 }
@@ -197,11 +198,15 @@ export async function exportSpreadsheet(
       fail();
     check();
   }
+  // A relay with chunked uploads takes files up to its own limit, streamed as
+  // they are read; otherwise the file must fit one decision envelope.
+  const channel = uploadChannel();
+  const limit = channel ? channel.maxBytes : EXPORT_BYTES;
   const monitor = await send('Runtime.callFunctionOn', {
     objectId,
     functionDeclaration: prepareExport,
     objectGroup: 'coco-browser',
-    arguments: [{ value: mode }, { value: EXPORT_BYTES }, { value: origin }, { value: href }],
+    arguments: [{ value: mode }, { value: limit }, { value: origin }, { value: href }],
     awaitPromise: true,
   });
   const handle = monitor.result?.objectId;
@@ -210,8 +215,8 @@ export async function exportSpreadsheet(
     try {
       report = JSON.parse(monitor.result.value);
     } catch {}
-    if (Number.isSafeInteger(report.tooLarge) && (report.tooLarge as number) > EXPORT_BYTES)
-      tooLarge(report.name, report.tooLarge as number, false);
+    if (Number.isSafeInteger(report.tooLarge) && (report.tooLarge as number) > limit)
+      tooLarge(report.name, report.tooLarge as number, false, limit);
   }
   if (monitor.exceptionDetails || !handle) fail();
   const invoke = async (op: string, offset?: number) => {
@@ -226,14 +231,64 @@ export async function exportSpreadsheet(
     if (response.exceptionDetails) fail();
     return response.result?.value;
   };
-  const receipt = new DownloadReceipt(frameId, origin);
+  const receipt = new DownloadReceipt(frameId, origin, limit);
+  // Streams the observed file from the page to Remote in bounded chunks. Each
+  // chunk is checked for credentials and sent before the next one is read.
+  const streamFromPage = async (name: string, bytes: number, saved: boolean) => {
+    if (!channel || !Number.isSafeInteger(bytes) || bytes < 1) fail();
+    const named = uploadMeta(name);
+    const sink = (upload = new UploadSink(
+      () => channel.begin({ ...named, size: bytes }),
+      refusedContent,
+    ));
+    try {
+      while (sink.bytes < bytes) {
+        const chunk = await invoke('chunk', sink.bytes);
+        check();
+        if (typeof chunk !== 'string' || !chunk) fail();
+        const binary = atob(chunk);
+        const part = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) part[i] = binary.charCodeAt(i);
+        await sink.chunk(part);
+      }
+    } catch (error) {
+      if ((error as { code?: string }).code === 'UPLOAD_TOO_LARGE')
+        tooLarge(name, bytes, saved, limit);
+      if (String((error as { code?: string }).code).startsWith('UPLOAD_')) fail();
+      throw error;
+    }
+    if (sink.bytes !== bytes) fail();
+    return { sink, named };
+  };
+  const finishUpload = async (
+    { sink, named }: { sink: UploadSink; named: { name: string; mimeType: string } },
+    name: string,
+    bytes: number,
+    saved: boolean,
+  ) => {
+    let done;
+    try {
+      done = await sink.finish();
+    } catch (error) {
+      if ((error as { code?: string }).code === 'UPLOAD_TOO_LARGE')
+        tooLarge(name, bytes, saved, limit);
+      fail();
+    }
+    check();
+    // Remote resolves this reference to the verified file it received.
+    return {
+      type: 'file' as const,
+      id: crypto.randomUUID(),
+      ...named,
+      bytes: done.bytes,
+      uploadId: done.uploadId,
+      sha256: done.sha256,
+    };
+  };
   // Button exports may answer with a network attachment (form POST, server
   // export). Take that response from the page's own request instead of
   // replaying it; the browser does not save it.
-  // A relay with chunked uploads takes files up to its own limit, streamed as
-  // they are read; otherwise the file must fit one decision envelope.
-  const channel = uploadChannel();
-  const networkLimit = channel ? channel.maxBytes : EXPORT_BYTES;
+  const networkLimit = limit;
   let sink: BoundedSink | undefined;
   let upload: UploadSink | undefined;
   let uploadName: { name: string; mimeType: string } | undefined;
@@ -289,7 +344,7 @@ export async function exportSpreadsheet(
         const status = (await invoke('status')) as PageStatus | null;
         check();
         if (status) {
-          if (status.state === 'tooLarge') tooLarge(status.name, status.bytes, false);
+          if (status.state === 'tooLarge') tooLarge(status.name, status.bytes, false, limit);
           if (status.state !== 'ready' || !Number.isSafeInteger(status.bytes)) fail();
           if (capture?.started || receipt.result) fail();
           page = status;
@@ -348,6 +403,13 @@ export async function exportSpreadsheet(
         },
       };
     }
+    if (page && channel) {
+      if (page.bytes > limit) tooLarge(page.name, page.bytes, false, limit);
+      const file = await streamFromPage(page.name, page.bytes, false);
+      // A second download or network attachment during the read is ambiguous.
+      if (receipt.result || capture?.started) fail();
+      return { downloaded: true, file: await finishUpload(file, page.name, page.bytes, false) };
+    }
     if (page) {
       if (page.bytes > EXPORT_BYTES) tooLarge(page.name, page.bytes, false);
       // Hand the bytes over in bounded chunks; the page never sends it whole.
@@ -390,6 +452,12 @@ export async function exportSpreadsheet(
     // Blob URL to a page script, even if that script replaced built-ins.
     if ((await invoke('source')) !== receipt.result!.url) fail();
     check();
+    if (channel) {
+      const { name, bytes } = receipt.result!;
+      const streamed = await streamFromPage(name, bytes, true);
+      if (href && siteAccessMode(href) !== 'interactive') fail();
+      return { downloaded: true, file: await finishUpload(streamed, name, bytes, true) };
+    }
     const data = await invoke('read');
     check();
     const file = downloadFile(receipt.result!, data);

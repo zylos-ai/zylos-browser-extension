@@ -43,7 +43,8 @@ async function prepareExport(mode, limit, origin, href) {
       mode: 'same-origin',
       credentials: 'same-origin',
       redirect: 'error',
-      signal: AbortSignal.timeout(15000),
+      // Larger files (chunk-capable relay) get a longer transfer window.
+      signal: AbortSignal.timeout(limit > 8 << 20 ? 120000 : 15000),
     });
     // Report only the name and size of an oversized file. Nothing is saved.
     const tooLarge = (bytes) => JSON.stringify({ tooLarge: bytes, name: needsName ? null : name });
@@ -231,13 +232,19 @@ async function prepareExport(mode, limit, origin, href) {
       return url;
     };
   }
-  const timeout = setTimeout(discard, mode === 'link' ? 30000 : 160000);
+  const timeout = setTimeout(discard, mode === 'link' && limit <= 8 << 20 ? 30000 : 160000);
   return async function (op, offset) {
     if (closed) return null;
     if (op === 'status') return status ? status() : null;
     // One bounded chunk of the observed file, Base64. The caller assembles.
     if (op === 'chunk') {
-      if (!status || status()?.state !== 'ready' || !Number.isSafeInteger(offset) || offset < 0)
+      // Link mode has no status; its file exists only after a complete fetch.
+      if (
+        !file ||
+        (status && status()?.state !== 'ready') ||
+        !Number.isSafeInteger(offset) ||
+        offset < 0
+      )
         return null;
       const part = new Uint8Array(await file.slice(offset, offset + 786432).arrayBuffer());
       let binary = '';

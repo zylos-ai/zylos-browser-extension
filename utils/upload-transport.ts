@@ -13,7 +13,8 @@
 //
 // At most `window` chunks are unacknowledged, so the extension never holds
 // more than window x chunkBytes of the file. Relays without the capability
-// keep the single-message attachment path and its 5 MiB limit.
+// keep the single-message attachment path and its ~5 MiB limit
+// (EXPORT_BYTES = 5,250,000 bytes).
 import { z } from 'zod';
 import { Sha256 } from './sha256';
 

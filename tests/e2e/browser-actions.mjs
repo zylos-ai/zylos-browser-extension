@@ -115,11 +115,20 @@ function fixture(url, port) {
     <form method="post" action="/post-export-big"><button>Big chunked export</button></form>
     <form method="post" action="/post-export-big?declared=1"><button>Big declared export</button></form>
     <button onclick="fetchExport()">Fetch export</button>
+    <button onclick="bigBlobExport()">Big blob export</button>
+    <a href="/big-link.bin" download>Big link export</a>
     <button onclick="xhrExport()">XHR data export</button>
     <button onclick="timerExport()">Timer export</button>
     <button onclick="twoExports()">Two exports</button>
     <script>
     window.alive = 1;
+    async function bigBlobExport() {
+      const response = await fetch('/big-source');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'big blob.bin';
+      link.click();
+    }
     async function fetchExport() {
       const response = await fetch('/fetch-export', { method: 'POST' });
       const link = document.createElement('a');
@@ -370,11 +379,24 @@ try {
         }, 5000);
         return;
       }
-      if (req.url.startsWith('/post-export-big')) {
-        const declared = req.url.endsWith('declared=1');
+    }
+    if (
+      req.url.startsWith('/post-export-big') ||
+      ['/big-source', '/big-link.bin'].includes(req.url)
+    ) {
+      {
+        const declared = req.url.endsWith('declared=1') || req.url === '/big-link.bin';
+        const key =
+          req.url === '/big-source'
+            ? 'blob'
+            : req.url === '/big-link.bin'
+              ? 'link'
+              : declared
+                ? 'declared'
+                : 'chunked';
         const hash = (0, require('node:crypto').createHash)('sha256');
         res.setHeader('content-type', 'application/octet-stream');
-        res.setHeader('content-disposition', 'attachment; filename="big.bin"');
+        if (key !== 'blob') res.setHeader('content-disposition', 'attachment; filename="big.bin"');
         if (declared) res.setHeader('content-length', String(BIG_CHUNKS * bigBase.length));
         let i = 0;
         let sent = 0;
@@ -387,13 +409,13 @@ try {
             if (!res.write(chunk)) return res.once('drain', write);
           }
           res.end();
-          bigServed[declared ? 'declared' : 'chunked'] = {
+          bigServed[key] = {
             bytes: sent,
             sha256: hash.digest('hex'),
           };
         };
         res.on('close', () => {
-          if (i < BIG_CHUNKS) bigServed[declared ? 'declared' : 'chunked'] = { aborted: sent };
+          if (i < BIG_CHUNKS) bigServed[key] = { aborted: sent };
         });
         return write();
       }
@@ -884,7 +906,19 @@ try {
         ['Two exports', 'unavailable', ['/fetch-export']],
         ['Big chunked export', null, ['/post-export-big']],
         ['Big declared export', null, ['/post-export-big?declared=1']],
+        // Page-built Blob and GET link, streamed in chunks on capable relays.
+        ['Big blob export', null, []],
+        ['Big link export', null, []],
       ]) {
+        const bigKey = label.includes('declared')
+          ? 'declared'
+          : label.includes('blob')
+            ? 'blob'
+            : label.includes('link')
+              ? 'link'
+              : 'chunked';
+        const bigName = { blob: 'big blob.bin', link: 'big-link.bin' }[bigKey] ?? 'big.bin';
+        const mode = label.includes('link') ? 'link' : 'button';
         postRequests.length = 0;
         const request0 = await askLoop('Share task POST export via ' + label);
         let request = request0;
@@ -904,7 +938,7 @@ try {
           } catch {}
         }, 250);
         const begun = Date.now();
-        const execution = await action('download-file', { ref, mode: 'button' }).finally(() =>
+        const execution = await action('download-file', { ref, mode }).finally(() =>
           clearInterval(sampler),
         );
         const elapsedMs = Date.now() - begun;
@@ -948,15 +982,12 @@ try {
           // Streamed to Remote in chunks; the Agent gets the verified file.
           assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
           const file = receipt.result.file;
-          assert.equal(file.name, 'big.bin');
+          assert.equal(file.name, bigName);
           assert.equal(file.data, undefined);
           assert.equal(file.uploadId, undefined);
           assert.equal(file.fileReadRequired, true);
-          const served = await eventually(
-            () => bigServed[label.includes('declared') ? 'declared' : 'chunked'],
-          );
-          delete bigServed.declared;
-          delete bigServed.chunked;
+          const served = await eventually(() => bigServed[bigKey]);
+          delete bigServed[bigKey];
           const hash = require('node:crypto').createHash('sha256');
           for await (const part of (await import('node:fs')).createReadStream(file.path))
             hash.update(part);
@@ -969,16 +1000,21 @@ try {
           assert.equal(measurement.agentBytes, served.bytes);
           assert.equal(measurement.agentSha256, served.sha256);
           assert.equal(file.sha256, served.sha256);
+          // Link mode also saves the fetched copy for the owner.
+          if (mode === 'link') {
+            assert.deepEqual(files, [bigName]);
+            measurement.savedBytes = (await fs.stat(path.join(directory, bigName))).size;
+            assert.equal(measurement.savedBytes, served.bytes);
+            files.length = 0;
+            await fs.rm(path.join(directory, bigName));
+          }
           bigFiles.push(file.path);
         } else {
           assert.equal(receipt.status, 'error', label);
           assert.equal(receipt.error.code, 'DOWNLOAD_TOO_LARGE', JSON.stringify(receipt.error));
           measurement.error = receipt.error.message;
-          measurement.served = await eventually(
-            () => bigServed[label.includes('declared') ? 'declared' : 'chunked'],
-          );
-          delete bigServed.declared;
-          delete bigServed.chunked;
+          measurement.served = await eventually(() => bigServed[bigKey]);
+          delete bigServed[bigKey];
         }
         // The browser saved nothing: files go to the Agent only.
         assert.deepEqual(files, [], label + ' download dir');
