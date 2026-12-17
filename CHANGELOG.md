@@ -19,9 +19,6 @@
   origin (for example GitHub archives redirected to codeload), when the final
   URL is an interactive site without credentials. Unrelated cross-origin
   responses are never captured.
-- Button-mode downloads re-enable network interception after the debugger
-  reattaches during the wait (Chrome drops it with the old session); if it
-  cannot, or a file stream had begun, they fail with `DOWNLOAD_INTERRUPTED`.
 - Button-mode downloads end early: `DOWNLOAD_NOT_STARTED` about 5 s after a
   click that starts no request, attachment or page-built file (about 20 s
   after the last request ends), instead of waiting 150 s; pending requests
