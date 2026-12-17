@@ -24,8 +24,9 @@
 主框架里可见元素的 `ref`。同源直链使用 `mode: "link"`，只发起一次 GET，不跟随重定向。
 对于没有文件后缀的同源链接，页面必须明确标记 `download`，并由链接或响应头
 `Content-Disposition: attachment` 提供唯一的文件名。不会试探普通导航链接。
-点击时同步创建 Blob 的导出按钮使用 `mode: "button"`。支持任意文件类型，上限
-5,250,000 字节（约 5 MB）。超过上限时返回 `DOWNLOAD_TOO_LARGE`，只给出文件名和大小，不交付内容。普通点击、已有下载、跨域、异步生成或无法明确归属的文件不会自动转交。
+点击时同步创建 Blob 的导出按钮使用 `mode: "button"`。支持任意文件类型。上限取决于 Remote：
+支持分块上传（`upload-chunks-v1`）的 Remote 按其公布的上限（默认 128 MiB）分块流式接收，
+扩展只保留有限的窗口；旧版 Remote 仍走单条消息，上限 5,250,000 字节（约 5 MiB）。超过上限时返回 `DOWNLOAD_TOO_LARGE`，只给出文件名和大小，不交付内容。普通点击、已有下载、跨域、异步生成或无法明确归属的文件不会自动转交。
 
 Chrome 确认完成后，Agent 可从 `execution.results[].result.file.path` 读取临时文件。
 任务结束时 Remote 清理临时副本，浏览器保留本地下载。下次操作应先重新观察页面。

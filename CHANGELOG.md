@@ -10,6 +10,10 @@
   Extensionless links marked for download can use a single server-provided
   attachment filename, including UTF-8 names.
   Chrome keeps the download and Remote provides a task-scoped file.
+  Remotes with chunked uploads (`upload-chunks-v1`) receive network captures,
+  page-built Blob exports and link downloads as a bounded stream, up to the
+  Remote-advertised maximum (default 128 MiB); older Remotes keep the
+  single-message limit of about 5 MiB.
 
 ## [0.20.3] - 2026-12-11
 
