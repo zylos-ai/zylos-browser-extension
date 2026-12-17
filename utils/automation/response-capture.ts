@@ -139,18 +139,6 @@ export class ResponseCapture {
     this.enabled = true;
   }
 
-  // Chrome drops Fetch interception with the debugger session that enabled it.
-  // After a reattach, enable it again on the new session. Requests paused on the
-  // old session are gone with it. Returns false when a file stream had already
-  // begun: that stream cannot continue on a new session.
-  async restart() {
-    this.pending.clear();
-    this.enabled = false;
-    if (this.candidate) return false;
-    await this.start();
-    return true;
-  }
-
   // Called immediately before the agent's own click/submit.
   arm() {
     this.armedAt = Date.now();

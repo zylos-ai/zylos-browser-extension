@@ -449,56 +449,6 @@ describe('button export over the network', () => {
     });
     return { send, raw, click };
   }
-  it.each([
-    ['reattached', true],
-    ['lost', false],
-  ])('after a debugger detach (%s) re-enables interception or stops clearly', async (_, ok) => {
-    const { send, raw, click } = setup();
-    let onDetach: (source: object) => void = () => {};
-    const removeDetach = vi.fn();
-    (globalThis as any).chrome.debugger.onDetach = {
-      addListener: (fn: typeof onDetach) => (onDetach = fn),
-      removeListener: removeDetach,
-    };
-    let enables = 0;
-    const inner = raw.getMockImplementation()!;
-    raw.mockImplementation(async (method: string) => {
-      if (method === 'Fetch.enable' && ++enables > 1 && !ok) throw new Error('not attached');
-      return inner(method);
-    });
-    const paused = click.getMockImplementation()!;
-    click.mockImplementation(async () => {
-      onDetach({ tabId: 7, sessionId: 'child' }); // child sessions do not count
-      onDetach({ tabId: 7 });
-      // The response arrives after the wait loop saw the detach.
-      setTimeout(() => void paused(), 200);
-    });
-    const task = exportSpreadsheet(
-      'button',
-      7,
-      'main',
-      origin + '/page',
-      'element',
-      send,
-      click,
-      () => {},
-      raw,
-    );
-    if (ok) {
-      await expect(task).resolves.toMatchObject({ downloaded: true, file: { name: 'q4.csv' } });
-      expect(enables).toBe(2);
-    } else await expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_INTERRUPTED' });
-    expect(removeDetach).toHaveBeenCalledOnce();
-  });
-  it('restart refuses a stream that already began on the old session', async () => {
-    const h = harness(csv, 3, true);
-    await h.capture.start();
-    h.capture.arm();
-    h.capture.event('Fetch.requestPaused', paused('r1'));
-    await vi.waitFor(() => expect(h.capture.started).toBe(true));
-    await expect(h.capture.restart()).resolves.toBe(false);
-    await h.capture.stop();
-  });
   it('delivers the page’s own attachment response without replaying it', async () => {
     const { send, raw, click } = setup();
     const result = await exportSpreadsheet(

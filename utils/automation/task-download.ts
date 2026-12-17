@@ -55,16 +55,6 @@ function tooLarge(name: unknown, bytes: number, saved: boolean, limit = EXPORT_B
     { code: 'DOWNLOAD_TOO_LARGE' },
   );
 }
-function failInterrupted(): never {
-  throw Object.assign(
-    new Error(
-      'The browser debugger connection to this tab was lost during the export, so the file ' +
-        'could not be captured. Nothing was shared. The browser may keep a local download. ' +
-        'Do not repeat automatically; tell the owner.',
-    ),
-    { code: 'DOWNLOAD_INTERRUPTED' },
-  );
-}
 function failNotFile(): never {
   throw Object.assign(
     new Error(
@@ -413,13 +403,6 @@ export async function exportSpreadsheet(
       activity.event(method, params);
     };
     chrome.debugger.onEvent.addListener(listener);
-    // A detach ends Fetch interception: Chrome forgets it with the session.
-    let detached = false;
-    const onDetach = (source: chrome.debugger.Debuggee & { sessionId?: string }) => {
-      if (source.tabId === tabId && !source.sessionId) detached = true;
-    };
-    const detachEvents = capture ? chrome.debugger.onDetach : undefined;
-    detachEvents?.addListener(onDetach);
     // Tabs opened by the clicked tab during the command. Chrome lets extensions
     // attach only after such a tab's first request has started, and CDP cannot
     // intercept a request already in flight, so their responses are not capturable.
@@ -463,16 +446,6 @@ export async function exportSpreadsheet(
       let page: PageStatus | undefined;
       while (true) {
         check();
-        if (detached && capture) {
-          detached = false;
-          // Enable interception again on the reattached session, or stop clearly.
-          let resumed = false;
-          try {
-            resumed = await capture.restart();
-          } catch {}
-          check();
-          if (!resumed) failInterrupted();
-        }
         // A page-built Blob/data URL download (after fetch/XHR, an await or a
         // timer), suppressed in the page. Polled until the first download.
         if (mode === 'button') {
@@ -616,7 +589,6 @@ export async function exportSpreadsheet(
       await capture?.stop();
       upload?.abort();
       chrome.debugger.onEvent.removeListener(listener);
-      detachEvents?.removeListener(onDetach);
       tabEvents?.removeListener(onCreated);
       await invoke('discard').catch(() => {});
       await send('Runtime.releaseObject', { objectId: handle }).catch(() => {});
