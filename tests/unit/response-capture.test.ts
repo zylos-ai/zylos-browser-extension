@@ -236,38 +236,7 @@ describe('ResponseCapture', () => {
     expect(methods.filter((m) => m === 'IO.read').length).toBeLessThan(1000);
     expect(() => h.capture.result).toThrow();
   });
-  it('stop ends a stalled stream: closes it under a read that never returns', async () => {
-    const calls: string[] = [];
-    let release: ((value: unknown) => void) | undefined;
-    const raw = vi.fn(async (method: string) => {
-      calls.push(method);
-      if (method === 'Fetch.takeResponseBodyAsStream') return { stream: 's1' };
-      // A server that stopped sending: the read returns only once the stream is closed.
-      if (method === 'IO.read')
-        return new Promise((_, reject) => (release = () => reject(new Error('closed'))));
-      if (method === 'IO.close') release?.(undefined);
-      return {};
-    });
-    const capture = new ResponseCapture({
-      frameId: 'main',
-      origin,
-      raw,
-      allowUrl: () => true,
-      windowMs: 1000,
-      sink: () => ({ chunk: () => {} }),
-    });
-    await capture.start();
-    capture.arm();
-    capture.event('Fetch.requestPaused', paused('r1'));
-    await vi.waitFor(() => expect(calls).toContain('IO.read'));
-    const started = Date.now();
-    await capture.stop();
-    expect(Date.now() - started).toBeLessThan(1000);
-    expect(calls.indexOf('IO.close')).toBeLessThan(calls.indexOf('Fetch.disable'));
-    expect(calls).toContain('Fetch.failRequest');
-    expect(() => capture.result).toThrow();
-  });
-  it('stop waits for a read that ignores the close only for a bounded time', async () => {
+  it('stop closes a stalled stream and waits for its read only for a bounded time', async () => {
     vi.useFakeTimers();
     try {
       const calls: string[] = [];
@@ -295,7 +264,9 @@ describe('ResponseCapture', () => {
       expect(stopped).toBe(false);
       await vi.advanceTimersByTimeAsync(200);
       await stopping;
-      expect(calls).toContain('Fetch.disable');
+      expect(calls).toContain('IO.close');
+      expect(calls).toContain('Fetch.failRequest');
+      expect(calls.indexOf('IO.close')).toBeLessThan(calls.indexOf('Fetch.disable'));
     } finally {
       vi.useRealTimers();
     }
@@ -748,6 +719,74 @@ describe('button export over the network', () => {
       });
     } finally {
       setUploadChannel(undefined);
+    }
+  });
+  it('ends a stalled stream even while the page status call never returns', async () => {
+    // A held navigation response can leave calls into the page pending, and a
+    // stalled server leaves IO.read pending; the loop must still end on its own.
+    vi.useFakeTimers();
+    const limits = { maxBytes: 600_000_000, chunkBytes: 1_000_000, window: 2 };
+    let channel!: UploadChannel;
+    channel = new UploadChannel((frame: any) => {
+      if (frame.type === 'upload-start')
+        setTimeout(
+          () =>
+            channel.frame(
+              uploadAckSchema.parse({
+                type: 'upload-ack',
+                ref: frame.ref,
+                state: 'started',
+                uploadId: 'u'.repeat(32),
+                ...limits,
+              }),
+            ),
+          1,
+        );
+      return true;
+    }, limits);
+    setUploadChannel(channel);
+    try {
+      const { raw, click } = setup();
+      const pageCalls: string[] = [];
+      const send = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (params?.objectId === 'element') return { result: { objectId: 'handle' } };
+        const op = (params?.arguments as { value: unknown }[] | undefined)?.[0]?.value;
+        if (op === 'status') {
+          pageCalls.push('status');
+          return new Promise(() => {});
+        }
+        return { result: {} };
+      });
+      raw.mockImplementation(async (method: string) => {
+        if (method === 'Fetch.takeResponseBodyAsStream') return { stream: 's' };
+        if (method === 'IO.read') return new Promise(() => {});
+        return {};
+      });
+      const task = exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        click,
+        () => {},
+        raw,
+      );
+      let settled = false;
+      task.catch(() => {}).finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(settled).toBe(false);
+      const outcome = expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_UNAVAILABLE' });
+      await vi.advanceTimersByTimeAsync(11_000);
+      await outcome;
+      expect(pageCalls).toEqual(['status']);
+      const methods = raw.mock.calls.map(([m]) => m);
+      expect(methods).toContain('IO.close');
+      expect(methods).toContain('Fetch.disable');
+    } finally {
+      setUploadChannel(undefined);
+      vi.useRealTimers();
     }
   });
   it('fails early when the click starts no request, attachment or page file', async () => {

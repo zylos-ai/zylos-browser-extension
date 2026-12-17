@@ -351,9 +351,10 @@ export class ResponseCapture {
 
   async stop() {
     this.stopping = true;
-    // A stalled server leaves IO.read pending forever, and the reader closes
-    // its stream only after that read returns. Close the stream and fail the
-    // request first so the pending read rejects; never wait on it unbounded.
+    // A stalled server leaves IO.read pending, and the reader closes its stream
+    // only after that read returns. Close the stream and fail the request first,
+    // but do not rely on that to end the read (Chrome 146 does not); wait for
+    // the reader at most STOP_READ_MS, then go on.
     const streaming = this.streaming;
     if (streaming) {
       if (streaming.stream)
