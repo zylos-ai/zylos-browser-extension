@@ -24,7 +24,9 @@
   interactive origin are never delivered. A second file that arrives before
   capture stops makes the click ambiguous; nothing is delivered. A file without
   a declared size is reported as larger than the limit, not by a partial byte
-  count. A completed upload that is not delivered is discarded on Remote at once.
+  count. A completed upload that is not delivered is discarded on Remote at once when
+  delivery is refused, and otherwise at the latest when the task ends (or after
+  Remote's 10-minute unclaimed TTL).
   A debugger detach during the command ends it with `STOPPED` (nothing shared).
 - Button-mode downloads end early: `DOWNLOAD_NOT_STARTED` about 5 s after a
   click that starts no request, attachment or page-built file (about 20 s
