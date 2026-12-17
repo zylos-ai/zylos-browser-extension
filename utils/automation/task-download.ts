@@ -1,7 +1,7 @@
 import prepareExport from './injected/export-file.js?raw';
 import { IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, attachmentSchema } from '../attachments';
 import { mimeTypeForName } from '../file-attachments';
-import { looksLikeKnownSecret, looksLikeSecret, pageOrigin } from './network-observation';
+import { looksLikeBinarySecret, looksLikeSecret, pageOrigin } from './network-observation';
 import { siteAccessMode } from '../site-access';
 import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
@@ -126,8 +126,7 @@ export function downloadFile(receipt: Receipt, data: unknown) {
   return parsed.data;
 }
 
-// Name and MIME for a file streamed to Remote. Checked before any byte is
-// sent; Remote verifies the content against the size and hash.
+// Rejects (as a failed download) when `work` makes no progress for STALL_MS.
 function withStall<T>(work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
@@ -144,6 +143,8 @@ function withStall<T>(work: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+// Name and MIME for a file streamed to Remote. Checked before any byte is
+// sent; Remote verifies the content against the size and hash.
 function uploadMeta(name: string) {
   const guessed = mimeTypeForName(name);
   const mimeType = (IMAGE_MIME_TYPES as readonly string[]).includes(guessed)
@@ -155,11 +156,11 @@ function uploadMeta(name: string) {
   return { name, mimeType };
 }
 // A NUL byte never occurs in text exports (CSV, JSON, HTML) and is common in
-// binary files (zip, video, images). Binary content is checked only for the
-// well-known credential formats and the user's own secrets; see
-// looksLikeKnownSecret for why the key=value forms are skipped there.
+// binary files (zip, video, images). Binary content keeps every check, but
+// key=value and Bearer need a token-length value (looksLikeBinarySecret);
+// the user's own secrets are checked either way.
 export function refusedContent(text: string) {
-  if (text.includes('\u0000') ? looksLikeKnownSecret(text) : looksLikeSecret(text)) return true;
+  if (text.includes('\u0000') ? looksLikeBinarySecret(text) : looksLikeSecret(text)) return true;
   for (const secret of [...otpSecrets(), ...passwordSecrets()])
     if (
       secret.length >= 6 &&
@@ -239,6 +240,8 @@ export async function exportSpreadsheet(
   click: () => Promise<unknown>,
   check: () => void,
   raw?: RawSend,
+  // The command's deadline; bounds the page's own transfer in link mode.
+  deadline?: number,
 ) {
   const origin = pageOrigin(page);
   if (!origin) fail();
@@ -299,6 +302,7 @@ export async function exportSpreadsheet(
         { value: href },
         // Keep new-tab exports in this tab only while its navigations are intercepted.
         { value: kept ?? null },
+        { value: deadline === undefined ? null : Math.max(1, deadline - Date.now()) },
       ],
       awaitPromise: true,
     });
@@ -484,12 +488,31 @@ export async function exportSpreadsheet(
       const started = Date.now();
       let network: CaptureResult | undefined;
       let page: PageStatus | undefined;
+      // The page status is read without blocking the loop: while the tab's
+      // navigation response is held for capture, a call into the page may not
+      // return, and the loop must still see a stalled stream and end.
+      let statusCall: Promise<void> | undefined;
+      let statusValue: PageStatus | null = null;
+      let statusError: unknown;
       while (true) {
         check();
         // A page-built Blob/data URL download (after fetch/XHR, an await or a
         // timer), suppressed in the page. Polled until the first download.
         if (mode === 'button') {
-          const status = (await invoke('status')) as PageStatus | null;
+          if (!statusCall)
+            statusCall = invoke('status').then(
+              (value) => {
+                statusValue = value as PageStatus | null;
+                statusCall = undefined;
+              },
+              (error) => {
+                statusError = error;
+                statusCall = undefined;
+              },
+            );
+          await Promise.race([statusCall, new Promise((resolve) => setTimeout(resolve, 1000))]);
+          if (statusError) throw statusError;
+          const status = statusValue as PageStatus | null;
           check();
           if (status) {
             if (status.state === 'tooLarge') tooLarge(status.name, status.bytes, false, limit);

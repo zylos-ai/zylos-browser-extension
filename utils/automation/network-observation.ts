@@ -44,14 +44,18 @@ export function looksLikeSecret(text: string) {
   return scalarSecret.test(text) || knownSecret.test(text);
 }
 
+// Binary content: the key=value and Bearer forms count only with a real
+// token after them. Bare short forms ("&X-T=") occur by chance in large
+// structured binary files; a 16+ character token after the key does not.
+const binaryScalarSecret =
+  /(?:^|[?&#;\s])(?:access[_-]?token|refresh[_-]?token|token|api[_-]?key|signature|password|session[_-]?id|code|xsec_token|x-s|x-t)=[A-Za-z0-9._~+/%-]{16,}|\bBearer\s+[A-Za-z0-9._~+/=-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./i;
+
 /**
- * Only the well-known credential formats. For binary file content: the
- * key=value and Bearer forms are a few common bytes that occur by chance in
- * large binary files (a random 500 MB file contains "&X-T="), while the
- * known formats need long, specific runs that random bytes do not produce.
+ * Credential check for binary file content: JWTs and known formats as for
+ * text; key=value and Bearer only when followed by a token-length value.
  */
-export function looksLikeKnownSecret(text: string) {
-  return knownSecret.test(text);
+export function looksLikeBinarySecret(text: string) {
+  return binaryScalarSecret.test(text) || knownSecret.test(text);
 }
 
 function safeKey(key: string) {

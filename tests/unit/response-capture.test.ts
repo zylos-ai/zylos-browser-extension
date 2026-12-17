@@ -4,6 +4,7 @@ import {
   BoundedSink,
   ClickActivity,
   ResponseCapture,
+  STOP_READ_MS,
   dispositionName,
   isAttachment,
 } from '../../utils/automation/response-capture';
@@ -234,6 +235,70 @@ describe('ResponseCapture', () => {
     expect(methods.indexOf('Fetch.failRequest')).toBeLessThan(methods.indexOf('Fetch.disable'));
     expect(methods.filter((m) => m === 'IO.read').length).toBeLessThan(1000);
     expect(() => h.capture.result).toThrow();
+  });
+  it('stop ends a stalled stream: closes it under a read that never returns', async () => {
+    const calls: string[] = [];
+    let release: ((value: unknown) => void) | undefined;
+    const raw = vi.fn(async (method: string) => {
+      calls.push(method);
+      if (method === 'Fetch.takeResponseBodyAsStream') return { stream: 's1' };
+      // A server that stopped sending: the read returns only once the stream is closed.
+      if (method === 'IO.read')
+        return new Promise((_, reject) => (release = () => reject(new Error('closed'))));
+      if (method === 'IO.close') release?.(undefined);
+      return {};
+    });
+    const capture = new ResponseCapture({
+      frameId: 'main',
+      origin,
+      raw,
+      allowUrl: () => true,
+      windowMs: 1000,
+      sink: () => ({ chunk: () => {} }),
+    });
+    await capture.start();
+    capture.arm();
+    capture.event('Fetch.requestPaused', paused('r1'));
+    await vi.waitFor(() => expect(calls).toContain('IO.read'));
+    const started = Date.now();
+    await capture.stop();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(calls.indexOf('IO.close')).toBeLessThan(calls.indexOf('Fetch.disable'));
+    expect(calls).toContain('Fetch.failRequest');
+    expect(() => capture.result).toThrow();
+  });
+  it('stop waits for a read that ignores the close only for a bounded time', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const raw = vi.fn(async (method: string) => {
+        calls.push(method);
+        if (method === 'Fetch.takeResponseBodyAsStream') return { stream: 's1' };
+        if (method === 'IO.read') return new Promise(() => {});
+        return {};
+      });
+      const capture = new ResponseCapture({
+        frameId: 'main',
+        origin,
+        raw,
+        allowUrl: () => true,
+        windowMs: 1000,
+        sink: () => ({ chunk: () => {} }),
+      });
+      await capture.start();
+      capture.arm();
+      capture.event('Fetch.requestPaused', paused('r1'));
+      await vi.waitFor(() => expect(calls).toContain('IO.read'));
+      let stopped = false;
+      const stopping = capture.stop().then(() => (stopped = true));
+      await vi.advanceTimersByTimeAsync(STOP_READ_MS - 100);
+      expect(stopped).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      await stopping;
+      expect(calls).toContain('Fetch.disable');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

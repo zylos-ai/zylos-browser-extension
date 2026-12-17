@@ -2845,6 +2845,7 @@ async function executeInternal(
       // Interception must be released even after Stop or expiry, so its
       // commands bypass the action checks. Scoped to this tab's main target.
       (method, params) => diagnosticSend({ tabId: lease.id }, method, params),
+      deadline,
     );
   }
   let readiness:

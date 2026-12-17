@@ -50,8 +50,7 @@ export function roundWatchdogMs(actions: readonly LoopAction[]): number | undefi
   if (actions.some((action) => UNTIMED_METHODS.includes(action.method))) return undefined;
   return actions.reduce((total, action) => {
     const own = typeof action.params?.timeoutMs === 'number' ? action.params.timeoutMs : 0;
-    const base =
-      action.method === 'download-file' ? DOWNLOAD_OPERATION_MS : WATCHDOG_ACTION_MS;
+    const base = action.method === 'download-file' ? DOWNLOAD_OPERATION_MS : WATCHDOG_ACTION_MS;
     return total + Math.max(action.timeoutMs ?? base, own as number) + WATCHDOG_SETTLE_MS;
   }, WATCHDOG_SLACK_MS);
 }

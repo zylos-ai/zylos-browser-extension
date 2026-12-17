@@ -11,7 +11,9 @@ describe('large downloads', () => {
       120_000 + DOWNLOAD_OPERATION_MS + 15_000,
     );
     // An explicit Agent budget still wins; other methods keep 60 s.
-    expect(roundWatchdogMs([{ method: 'download-file', timeoutMs: 30_000 } as never])).toBe(165_000);
+    expect(roundWatchdogMs([{ method: 'download-file', timeoutMs: 30_000 } as never])).toBe(
+      165_000,
+    );
     expect(roundWatchdogMs([{ method: 'click' } as never])).toBe(195_000);
   });
 
@@ -19,6 +21,17 @@ describe('large downloads', () => {
     // Bytes found at 83 MB of a random 500 MB file.
     expect(refusedContent('\u0000ÿ&X-T=\u0001')).toBe(false);
     expect(refusedContent('\u0000 Bearer abc')).toBe(false);
+  });
+
+  it('refuses binary content carrying real tokens (tar, pcap, SQLite style)', () => {
+    const token = 'A1b2C3d4E5f6G7h8I9j0';
+    expect(refusedContent('ustar\u0000\u0000 GET /cb?access_token=' + token + ' ')).toBe(true);
+    expect(refusedContent('\u0000\u0001Authorization: Bearer ' + token)).toBe(true);
+    expect(
+      refusedContent('SQLite format 3\u0000\u0000eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig'),
+    ).toBe(true);
+    // A short value after the key is the chance pattern, not a token.
+    expect(refusedContent('\u0000\u0001&X-T=ab\u0001')).toBe(false);
   });
 
   it('still refuses text with key=value credentials and binary with known formats', () => {
