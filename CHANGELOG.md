@@ -4,7 +4,7 @@
 
 ### Added
 
-- Share one requested spreadsheet download with the Agent during a panel or
+- Share one requested file download (any type) with the Agent during a panel or
   authorized Agent-started task without an extra prompt (OPENM-1133). Supported exports are
   same-origin direct links and buttons that create a Blob during the click.
   Extensionless links marked for download can use a single server-provided

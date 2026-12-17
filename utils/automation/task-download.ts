@@ -1,43 +1,57 @@
 import prepareExport from './injected/export-file.js?raw';
-import { attachmentSchema } from '../attachments';
+import { IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, attachmentSchema } from '../attachments';
+import { mimeTypeForName } from '../file-attachments';
 import { looksLikeSecret, pageOrigin } from './network-observation';
 import { siteAccessMode } from '../site-access';
 import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
 
-// Leave room for the rest of the decision envelope under the 8 MiB wire limit.
-export const EXPORT_BYTES = 4 * 1024 * 1024;
-const mime = {
-  csv: 'text/csv',
-  xls: 'application/vnd.ms-excel',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-};
+// The whole file travels as Base64 inside one decision envelope. Remote's
+// WebSocket accepts 8 MiB per message and both sides cap one request's
+// attachments at MAX_ATTACHMENT_BYTES (7,000,000 Base64 characters).
+export const EXPORT_BYTES = MAX_ATTACHMENT_BYTES;
+const SAFE_NAME = /^(?!\.+$)[^/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]{1,120}$/;
 function fail(code = 'DOWNLOAD_UNAVAILABLE'): never {
   throw Object.assign(
     new Error('Export not shared. A download may have occurred. Do not repeat automatically.'),
     { code },
   );
 }
+// Name and size only. The file is not shared, so the Agent can ask the owner
+// for a smaller export. A button export may have saved a local copy.
+function tooLarge(name: unknown, bytes: number, saved: boolean): never {
+  const label =
+    typeof name === 'string' && SAFE_NAME.test(name) && !looksLikeSecret(name)
+      ? JSON.stringify(name)
+      : 'The file';
+  throw Object.assign(
+    new Error(
+      `${label} is ${bytes} bytes, above the ${EXPORT_BYTES}-byte delivery limit, and was not shared.` +
+        (saved ? ' The browser may keep the local download.' : ' Nothing was saved.') +
+        ' Tell the owner and ask for a smaller export. Do not retry automatically.',
+    ),
+    { code: 'DOWNLOAD_TOO_LARGE' },
+  );
+}
 type Receipt = { name: string; url: string; guid: string; bytes: number };
 export function downloadFile(receipt: Receipt, data: unknown) {
   const { name, bytes } = receipt;
-  const suffix = name.split('.').pop()?.toLowerCase() as keyof typeof mime;
-  if (
-    !/^[^/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]{1,120}\.(csv|xlsx?)$/i.test(name) ||
-    looksLikeSecret(name) ||
-    !Number.isSafeInteger(bytes) ||
-    bytes < 1 ||
-    bytes > EXPORT_BYTES ||
-    typeof data !== 'string' ||
-    data.length !== Math.ceil(bytes / 3) * 4
-  )
+  // Any file type or no extension. Keep the name free of paths and controls.
+  const guessed = typeof name === 'string' ? mimeTypeForName(name) : '';
+  // File attachments cannot carry image MIME types; send images as binary.
+  const mimeType = (IMAGE_MIME_TYPES as readonly string[]).includes(guessed)
+    ? 'application/octet-stream'
+    : guessed;
+  if (!SAFE_NAME.test(name) || looksLikeSecret(name) || !Number.isSafeInteger(bytes) || bytes < 1)
     fail();
+  if (bytes > EXPORT_BYTES) tooLarge(name, bytes, true);
+  if (typeof data !== 'string' || data.length !== Math.ceil(bytes / 3) * 4) fail();
   const parsed = attachmentSchema.safeParse({
     type: 'file',
     id: crypto.randomUUID(),
     name,
     bytes,
-    mimeType: mime[suffix],
+    mimeType,
     data,
   });
   if (!parsed.success) fail();
@@ -51,21 +65,6 @@ export function downloadFile(receipt: Receipt, data: unknown) {
     )
       fail();
   }
-  const header = binary.slice(0, 512);
-  // Lightweight format checks only. Do not decompress or execute an export.
-  if (
-    suffix === 'xlsx'
-      ? !header.startsWith('PK\x03\x04') ||
-        !binary.includes('[Content_Types].xml') ||
-        !binary.includes('xl/workbook.xml') ||
-        !binary.includes('PK\x05\x06')
-      : suffix === 'xls'
-        ? !header.startsWith('\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1') ||
-          !/(?:W\0o\0r\0k\0b|B)\0o\0o\0k\0/i.test(binary)
-        : binary.includes('\x00') ||
-          /^(?:\xef\xbb\xbf)?\s*(?:<!doctype|<html|<script|MZ|PK\x03\x04|%PDF)/i.test(header)
-  )
-    fail();
   return parsed.data;
 }
 
@@ -75,6 +74,7 @@ export class DownloadReceipt {
   private started?: Receipt;
   private done = false;
   private invalid = false;
+  private oversize = false;
   constructor(
     private frameId: string,
     private origin: string,
@@ -101,7 +101,9 @@ export class DownloadReceipt {
     }
     if (method !== 'Page.downloadProgress' || !this.started || params?.guid !== this.started.guid)
       return;
-    if (params.state === 'canceled' || params.receivedBytes > EXPORT_BYTES) this.invalid = true;
+    if (params.state === 'canceled') this.invalid = true;
+    // Wait for completion to report the final size of an oversized file.
+    if (params.receivedBytes > EXPORT_BYTES) this.oversize = true;
     if (params.state === 'completed') {
       if (
         this.done ||
@@ -116,6 +118,8 @@ export class DownloadReceipt {
   }
   get result() {
     if (this.invalid) fail();
+    if (this.done && this.started && (this.oversize || this.started.bytes > EXPORT_BYTES))
+      tooLarge(this.started.name, this.started.bytes, true);
     return this.done ? this.started : undefined;
   }
 }
@@ -163,6 +167,14 @@ export async function exportSpreadsheet(
     awaitPromise: true,
   });
   const handle = monitor.result?.objectId;
+  if (!monitor.exceptionDetails && typeof monitor.result?.value === 'string') {
+    let report: { tooLarge?: unknown; name?: unknown } = {};
+    try {
+      report = JSON.parse(monitor.result.value);
+    } catch {}
+    if (Number.isSafeInteger(report.tooLarge) && (report.tooLarge as number) > EXPORT_BYTES)
+      tooLarge(report.name, report.tooLarge as number, false);
+  }
   if (monitor.exceptionDetails || !handle) fail();
   const invoke = async (op: string) => {
     const response = await send('Runtime.callFunctionOn', {

@@ -876,7 +876,7 @@ export function startRemoteBackground() {
     send: (request) => {
       if (canDownload(request.taskId) && !downloadGrant?.attempted)
         request.execution.notice +=
-          ' Use download-file once for a requested spreadsheet on an interactive task page. No separate approval is needed.';
+          ' Use download-file once for a requested file on an interactive task page. No separate approval is needed.';
       for (const item of request.execution.results ?? []) {
         const outcome = item as { method?: string; status?: string; result?: object };
         if (outcome?.method !== 'download-file' || outcome.status !== 'success') continue;

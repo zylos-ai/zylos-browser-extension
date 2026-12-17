@@ -96,7 +96,7 @@ data. The extension suppresses text that matches a protected input value. If
 the result is null, the click may still have happened. Report that the text was
 unavailable or use a permitted visible source on the page.
 
-For a task requesting a spreadsheet download, use `download-file`
+For a task requesting a file download, use `download-file`
 alone with a fresh visible ref. For a same-origin direct download link use
 `mode: "link"`. For a button creating a Blob in the click handler use
 `mode: "button"`. Never click separately. Read the returned temporary file

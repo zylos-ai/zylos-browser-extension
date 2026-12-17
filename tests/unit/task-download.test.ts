@@ -25,7 +25,7 @@ const start = 'Page.downloadWillBegin',
 const receipt = { name: details.suggestedFilename, url, guid: 'one', bytes: csv.length };
 afterEach(() => vi.unstubAllGlobals());
 
-describe('task spreadsheet export', () => {
+describe('task file download', () => {
   it('requires one ref-only action and explicit mode', () => {
     const params = { ref: '@1a2b3c4d-e1', mode: 'button' };
     const action = { method: 'download-file', params };
@@ -79,35 +79,87 @@ describe('task spreadsheet export', () => {
       expect(() => capture.result).toThrow();
     }
   });
-  it('checks encoding, filenames, signatures, declared sizes and common credential patterns', () => {
-    for (const name of ['../sales.csv', 'sales.exe', 'a\u202e.csv', 'a.xls', 'a.xlsx'])
-      expect(() => downloadFile({ ...receipt, name }, btoa(csv))).toThrow();
-    for (const value of [
-      '<html>sign in</html>',
-      '\x00',
-      'Bearer secret',
-      'token=private',
-      '%PDF',
-      'PK\x03\x04',
+  it('accepts any file type, including extensionless names', () => {
+    const pdf = '%PDF-1.7 report';
+    expect(
+      downloadFile({ ...receipt, name: 'report.pdf', bytes: pdf.length }, btoa(pdf)),
+    ).toMatchObject({
+      name: 'report.pdf',
+      mimeType: 'application/pdf',
+    });
+    const blob = 'PK\x03\x04\x00binary';
+    expect(
+      downloadFile({ ...receipt, name: 'export', bytes: blob.length }, btoa(blob)),
+    ).toMatchObject({
+      name: 'export',
+      mimeType: 'application/octet-stream',
+    });
+    expect(downloadFile({ ...receipt, name: 'chart.png', bytes: 3 }, btoa('PNG'))).toMatchObject({
+      mimeType: 'application/octet-stream',
+    });
+    expect(downloadFile({ ...receipt, name: 'data.xlsx' }, btoa(csv))).toMatchObject({
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+  });
+  it('checks encoding, filenames, declared sizes and common credential patterns', () => {
+    for (const name of [
+      '../sales.csv',
+      'a\\b.pdf',
+      'a\u202e.csv',
+      'a\x07.txt',
+      '.',
+      '..',
+      'x'.repeat(121),
+      '',
     ])
+      expect(() => downloadFile({ ...receipt, name }, btoa(csv))).toThrow();
+    for (const value of ['Bearer secret', 'token=private'])
       expect(() => downloadFile({ ...receipt, bytes: value.length }, btoa(value))).toThrow();
     expect(() => downloadFile({ ...receipt, bytes: 7 }, btoa(csv))).toThrow();
     expect(() => downloadFile({ ...receipt, bytes: 1 }, 'YR==')).toThrow();
   });
-  it('withholds recent credentials and disguised archives', () => {
+  it('delivers files up to the pipeline limit and reports larger ones by name and size', () => {
+    expect(EXPORT_BYTES).toBe(5_250_000);
+    const max = 'A'.repeat((EXPORT_BYTES / 3) * 4);
+    expect(downloadFile({ ...receipt, name: 'big.bin', bytes: EXPORT_BYTES }, max)).toMatchObject({
+      bytes: EXPORT_BYTES,
+    });
+    const big = EXPORT_BYTES + 1;
+    let error: any;
+    try {
+      downloadFile({ ...receipt, name: 'big.pdf', bytes: big }, 'A'.repeat(Math.ceil(big / 3) * 4));
+    } catch (e) {
+      error = e;
+    }
+    expect(error.code).toBe('DOWNLOAD_TOO_LARGE');
+    expect(error.message).toContain('"big.pdf" is 5250001 bytes');
+    const capture = new DownloadReceipt(frameId, origin);
+    capture.event(start, details);
+    capture.event(progress, {
+      ...completion,
+      state: 'inProgress',
+      receivedBytes: big,
+      totalBytes: 0,
+    });
+    expect(capture.result).toBeUndefined();
+    capture.event(progress, { ...completion, receivedBytes: 60_000_000, totalBytes: 60_000_000 });
+    expect(() => capture.result).toThrow(
+      expect.objectContaining({
+        code: 'DOWNLOAD_TOO_LARGE',
+        message: expect.stringContaining('60000000'),
+      }),
+    );
+  });
+  it('withholds recent credentials', () => {
     rememberPasswordSecret('B-12345');
     try {
       const data = 'name,value\nX,B-12345';
       expect(() => downloadFile({ ...receipt, bytes: data.length }, btoa(data))).toThrow();
-      const zip = 'PK\x03\x04other file';
-      expect(() =>
-        downloadFile({ ...receipt, name: 'other.xlsx', bytes: zip.length }, btoa(zip)),
-      ).toThrow();
     } finally {
       clearPasswordSecrets();
     }
   });
-  it.each(['valid', 'unrelated', 'revoked', 'second'])(
+  it.each(['valid', 'unrelated', 'revoked', 'second', 'oversize'])(
     'guards delivery and removes the observer (%s)',
     async (scenario) => {
       let listener: (source: object, method: string, params: object) => void;
@@ -137,18 +189,26 @@ describe('task spreadsheet export', () => {
         listener({ tabId: 5 }, start, details);
         listener({ tabId: 7, sessionId: 'child' }, start, details);
         listener({ tabId: 7 }, start, details);
-        listener({ tabId: 7 }, progress, completion);
+        listener(
+          { tabId: 7 },
+          progress,
+          scenario === 'oversize'
+            ? { ...completion, receivedBytes: 60_000_000, totalBytes: 60_000_000 }
+            : completion,
+        );
       });
       const task = exportSpreadsheet('button', 7, frameId, origin, 'element', send, click, () => {
         if (revoked) throw new Error('revoked');
       });
       if (scenario === 'valid')
         await expect(task).resolves.toMatchObject({ downloaded: true, file: { data: btoa(csv) } });
+      else if (scenario === 'oversize')
+        await expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_TOO_LARGE' });
       else await expect(task).rejects.toThrow();
       expect(click).toHaveBeenCalledTimes(1);
       expect(removeListener).toHaveBeenCalledOnce();
       expect(operations.at(-1)).toBe('discard');
-      if (scenario === 'unrelated') expect(operations).not.toContain('read');
+      if (['unrelated', 'oversize'].includes(scenario)) expect(operations).not.toContain('read');
       expect(JSON.stringify(send.mock.calls)).not.toContain(url);
     },
   );

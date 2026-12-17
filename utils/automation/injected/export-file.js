@@ -27,13 +27,13 @@ async function prepareExport(mode, limit, origin, href) {
       source.password
     )
       return null;
-    const spreadsheet = /^[^/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]{1,120}\.(csv|xlsx?)$/i;
+    const safeName = /^(?!\.+$)[^/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]{1,120}$/;
     const basename = decodeURIComponent(source.pathname.split('/').pop());
     name = download || basename;
     // Extensionless report endpoints must be explicitly marked as downloads.
     // Do not probe ordinary navigation links or guess a filename from the query.
     const needsName = download === '' && !basename.includes('.');
-    if (!needsName && !spreadsheet.test(name)) return null;
+    if (!needsName && !safeName.test(name)) return null;
     // A single same-origin request. Both the browser and the Agent receive this
     // exact Blob. Never follow redirects or replay a site's original export.
     const response = await fetch(source.href, {
@@ -42,18 +42,18 @@ async function prepareExport(mode, limit, origin, href) {
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
-    if (
-      !response.body ||
-      response.status !== 200 ||
-      response.redirected ||
-      Number(response.headers.get('content-length')) > limit
-    ) {
+    // Report only the name and size of an oversized file. Nothing is saved.
+    const tooLarge = (bytes) => JSON.stringify({ tooLarge: bytes, name: needsName ? null : name });
+    const declared = Number(response.headers.get('content-length'));
+    if (!response.body || response.status !== 200 || response.redirected || declared > limit) {
       await response.body?.cancel();
-      return null;
+      return response.status === 200 && !response.redirected && declared > limit
+        ? tooLarge(declared)
+        : null;
     }
     if (needsName) {
       // Only one attachment filename is accepted. Reject competing names,
-      // invalid escapes, paths and non-spreadsheet extensions before saving.
+      // invalid escapes and paths before saving.
       const header = response.headers.get('content-disposition') || '';
       const match =
         /^attachment\s*;\s*filename(?:\s*=\s*(?:"([^"\\]+)"|([\w.-]+))|\*\s*=\s*UTF-8''([\w.%~-]+))$/i.exec(
@@ -64,7 +64,7 @@ async function prepareExport(mode, limit, origin, href) {
       } catch {
         name = null;
       }
-      if (!name || !spreadsheet.test(name)) {
+      if (!name || !safeName.test(name)) {
         await response.body.cancel();
         return null;
       }
@@ -78,23 +78,14 @@ async function prepareExport(mode, limit, origin, href) {
       size += value.byteLength;
       if (size > limit) {
         await reader.cancel();
-        return null;
+        return JSON.stringify({ tooLarge: size, name });
       }
       parts.push(value);
     }
     if (!size || !unchanged()) return null;
     const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    if (
-      ![
-        'text/csv',
-        'application/csv',
-        'application/vnd.ms-excel',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        'application/octet-stream',
-      ].includes(type)
-    )
-      return null;
-    file = new Blob(parts, { type });
+    // Any type is accepted; the extension derives the shared MIME type.
+    file = new Blob(parts, { type: type || '' });
     url = URL.createObjectURL(file);
   } else {
     // Bind to one trusted click on this element. If multiple Blobs are created,
