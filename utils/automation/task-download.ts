@@ -1,7 +1,7 @@
 import prepareExport from './injected/export-file.js?raw';
 import { IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, attachmentSchema } from '../attachments';
 import { mimeTypeForName } from '../file-attachments';
-import { looksLikeSecret, pageOrigin } from './network-observation';
+import { looksLikeKnownSecret, looksLikeSecret, pageOrigin } from './network-observation';
 import { siteAccessMode } from '../site-access';
 import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
@@ -18,6 +18,9 @@ import { uploadChannel } from '../upload-transport';
 // A button may submit a form or start a server-side export whose attachment
 // arrives long after the click. The blob path keeps its short window.
 export const NETWORK_WAIT_MS = 150_000;
+// A large file streams for as long as bytes keep arriving (bounded by the
+// download-file operation budget); it ends when none arrive for STALL_MS.
+export const STALL_MS = 60_000;
 const BLOB_WAIT_MS = 20_000;
 // Early end when the click shows no sign of a download: no request at all
 // within EARLY_MS, or none in flight for QUIET_MS after the last one ended.
@@ -125,6 +128,22 @@ export function downloadFile(receipt: Receipt, data: unknown) {
 
 // Name and MIME for a file streamed to Remote. Checked before any byte is
 // sent; Remote verifies the content against the size and hash.
+function withStall<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try {
+          fail();
+        } catch (error) {
+          reject(error);
+        }
+      }, STALL_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 function uploadMeta(name: string) {
   const guessed = mimeTypeForName(name);
   const mimeType = (IMAGE_MIME_TYPES as readonly string[]).includes(guessed)
@@ -135,8 +154,12 @@ function uploadMeta(name: string) {
     if (secret.length >= 6 && name.includes(secret)) fail();
   return { name, mimeType };
 }
-function refusedContent(text: string) {
-  if (looksLikeSecret(text)) return true;
+// A NUL byte never occurs in text exports (CSV, JSON, HTML) and is common in
+// binary files (zip, video, images). Binary content is checked only for the
+// well-known credential formats and the user's own secrets; see
+// looksLikeKnownSecret for why the key=value forms are skipped there.
+export function refusedContent(text: string) {
+  if (text.includes('\u0000') ? looksLikeKnownSecret(text) : looksLikeSecret(text)) return true;
   for (const secret of [...otpSecrets(), ...passwordSecrets()])
     if (
       secret.length >= 6 &&
@@ -320,7 +343,7 @@ export async function exportSpreadsheet(
       );
       try {
         while (sink.bytes < bytes) {
-          const chunk = await invoke('chunk', sink.bytes);
+          const chunk = await withStall(invoke('chunk', sink.bytes));
           check();
           if (typeof chunk !== 'string' || !chunk) fail();
           const binary = atob(chunk);
@@ -514,6 +537,8 @@ export async function exportSpreadsheet(
         // a slow server export; a stream in progress is bounded by the command.
         if (elapsed > (capture ? NETWORK_WAIT_MS : BLOB_WAIT_MS) && !capture?.started)
           fail('DOWNLOAD_NOT_CONFIRMED');
+        // A response being streamed to Remote: end it when it stops moving.
+        if (capture?.started && upload && Date.now() - upload.progressAt > STALL_MS) fail();
         await new Promise((resolve) => setTimeout(resolve, 75));
       }
       // A second file (attachment or browser download) may arrive while the

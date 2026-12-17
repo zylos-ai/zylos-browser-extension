@@ -19,6 +19,12 @@ export const UNTIMED_METHODS: readonly string[] = [
   'inspect-recovery-frames',
   'use-current-tab',
 ];
+/**
+ * Budget of one download-file action. Large files stream for as long as bytes
+ * keep arriving (task-download STALL_MS), so this is only the outer ceiling.
+ * The relay mirrors it in its round watchdog (src/lib/agent-exchange.js).
+ */
+export const DOWNLOAD_OPERATION_MS = 900_000;
 /** Bounds for an Agent's per-action timeoutMs override. */
 export const ACTION_TIMEOUT_MIN_MS = 1_000;
 export const ACTION_TIMEOUT_MAX_MS = 300_000;

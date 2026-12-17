@@ -51,12 +51,24 @@ async function prepareExport(mode, limit, origin, href, retarget) {
     // exact Blob. Never follow redirects or replay a site's original export.
     // A redirect is reported (opaque, target unread) so button mode can be used:
     // it captures the browser's own redirect chain with the final URL checked.
+    // Small files keep a fixed 15 s window. With a chunk-capable relay the
+    // transfer is aborted only when no bytes arrive for 60 s, so a large file
+    // on a slow but working connection is not cut off; the command's own
+    // budget still bounds the whole download.
+    const controller = new AbortController();
+    const idleMs = limit > 8 << 20 ? 60000 : 15000;
+    let idle;
+    const touch = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => controller.abort(), idleMs);
+    };
+    if (limit <= 8 << 20) setTimeout(() => controller.abort(), 15000);
+    touch();
     const response = await fetch(source.href, {
       mode: 'same-origin',
       credentials: 'same-origin',
       redirect: 'manual',
-      // Larger files (chunk-capable relay) get a longer transfer window.
-      signal: AbortSignal.timeout(limit > 8 << 20 ? 120000 : 15000),
+      signal: controller.signal,
     });
     // Report only the name and size of an oversized file. Nothing is saved.
     if (response.type === 'opaqueredirect') return JSON.stringify({ redirected: true });
@@ -92,6 +104,7 @@ async function prepareExport(mode, limit, origin, href, retarget) {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (limit > 8 << 20) touch();
       size += value.byteLength;
       if (size > limit) {
         await reader.cancel();
@@ -99,6 +112,7 @@ async function prepareExport(mode, limit, origin, href, retarget) {
       }
       parts.push(value);
     }
+    clearTimeout(idle);
     if (!size || !unchanged()) return null;
     const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     // Any type is accepted; the extension derives the shared MIME type.
@@ -339,13 +353,17 @@ async function prepareExport(mode, limit, origin, href, retarget) {
       return url;
     };
   }
-  const timeout = setTimeout(discard, mode === 'link' && limit <= 8 << 20 ? 30000 : 160000);
+  let timeout = setTimeout(discard, mode === 'link' && limit <= 8 << 20 ? 30000 : 160000);
   return async function (op, offset) {
     if (closed) return null;
     if (op === 'status') return status ? status() : null;
     if (op === 'retargeted') return retargeted;
     // One bounded chunk of the observed file, Base64. The caller assembles.
     if (op === 'chunk') {
+      // A large file is read in many chunks: while the extension keeps reading,
+      // keep the file; discard it 60 s after the last read.
+      clearTimeout(timeout);
+      timeout = setTimeout(discard, 60000);
       // Link mode has no status; its file exists only after a complete fetch.
       if (
         !file ||

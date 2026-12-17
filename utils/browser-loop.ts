@@ -3,6 +3,7 @@ import { commandSchema } from './commands';
 import {
   ACTION_TIMEOUT_MAX_MS,
   ACTION_TIMEOUT_MIN_MS,
+  DOWNLOAD_OPERATION_MS,
   UNTIMED_METHODS,
   browserParams,
   describeTools,
@@ -49,9 +50,9 @@ export function roundWatchdogMs(actions: readonly LoopAction[]): number | undefi
   if (actions.some((action) => UNTIMED_METHODS.includes(action.method))) return undefined;
   return actions.reduce((total, action) => {
     const own = typeof action.params?.timeoutMs === 'number' ? action.params.timeoutMs : 0;
-    return (
-      total + Math.max(action.timeoutMs ?? WATCHDOG_ACTION_MS, own as number) + WATCHDOG_SETTLE_MS
-    );
+    const base =
+      action.method === 'download-file' ? DOWNLOAD_OPERATION_MS : WATCHDOG_ACTION_MS;
+    return total + Math.max(action.timeoutMs ?? base, own as number) + WATCHDOG_SETTLE_MS;
   }, WATCHDOG_SLACK_MS);
 }
 

@@ -44,6 +44,16 @@ export function looksLikeSecret(text: string) {
   return scalarSecret.test(text) || knownSecret.test(text);
 }
 
+/**
+ * Only the well-known credential formats. For binary file content: the
+ * key=value and Bearer forms are a few common bytes that occur by chance in
+ * large binary files (a random 500 MB file contains "&X-T="), while the
+ * known formats need long, specific runs that random bytes do not produce.
+ */
+export function looksLikeKnownSecret(text: string) {
+  return knownSecret.test(text);
+}
+
 function safeKey(key: string) {
   return (
     key.length <= 100 &&

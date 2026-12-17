@@ -386,6 +386,8 @@ export class UploadSink implements ChunkSink {
   private tail = '';
   private finished = false;
   bytes = 0;
+  /** When the last chunk reached Remote; a stalled stream is ended by the caller. */
+  progressAt = Date.now();
   constructor(
     begin: () => Promise<Upload>,
     private reject: (text: string) => boolean,
@@ -402,6 +404,7 @@ export class UploadSink implements ChunkSink {
     this.tail = text.slice(-SCAN_OVERLAP);
     this.bytes += bytes.byteLength;
     await (await this.upload).write(bytes);
+    this.progressAt = Date.now();
   }
   async finish() {
     this.finished = true;
