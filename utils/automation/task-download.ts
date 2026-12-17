@@ -315,10 +315,9 @@ export async function exportSpreadsheet(
     const streamFromPage = async (name: string, bytes: number, saved: boolean) => {
       if (!channel || !Number.isSafeInteger(bytes) || bytes < 1) fail();
       const named = uploadMeta(name);
-      const sink = (upload = new UploadSink(
-        () => channel.begin({ ...named, size: bytes }),
-        refusedContent,
-      ));
+      const sink = track(
+        new UploadSink(() => channel.begin({ ...named, size: bytes }), refusedContent),
+      );
       try {
         while (sink.bytes < bytes) {
           const chunk = await invoke('chunk', sink.bytes);
@@ -353,7 +352,7 @@ export async function exportSpreadsheet(
         fail();
       }
       check();
-      delivered = true;
+      deliveredSink = sink;
       // Remote resolves this reference to the verified file it received.
       return {
         type: 'file' as const,
@@ -368,8 +367,12 @@ export async function exportSpreadsheet(
     // export). Take that response from the page's own request instead of
     // replaying it; the browser does not save it.
     const networkLimit = limit;
-    // Set only when a delivered result references the upload.
-    let delivered = false;
+    // Every upload this click started. All but the one a delivered result
+    // references are aborted (or discarded, if complete) when the command ends,
+    // so a second file never waits out Remote's unclaimed-upload TTL.
+    const sinks = new Set<UploadSink>();
+    let deliveredSink: UploadSink | undefined;
+    const track = (next: UploadSink) => (sinks.add(next), next);
     let sink: BoundedSink | undefined;
     let upload: UploadSink | undefined;
     let uploadName: { name: string; mimeType: string } | undefined;
@@ -389,13 +392,15 @@ export async function exportSpreadsheet(
                 tooLarge(meta.name, meta.declaredBytes, false, networkLimit);
               if (!channel) return (sink = new BoundedSink(EXPORT_BYTES));
               const named = (uploadName = uploadMeta(meta.name));
-              return (upload = new UploadSink(
-                () =>
-                  channel.begin({
-                    ...named,
-                    ...(meta.declaredBytes !== undefined ? { size: meta.declaredBytes } : {}),
-                  }),
-                refusedContent,
+              return (upload = track(
+                new UploadSink(
+                  () =>
+                    channel.begin({
+                      ...named,
+                      ...(meta.declaredBytes !== undefined ? { size: meta.declaredBytes } : {}),
+                    }),
+                  refusedContent,
+                ),
               ));
             },
           })
@@ -478,7 +483,8 @@ export async function exportSpreadsheet(
           const code = (error as { code?: string }).code;
           if (code === 'DOWNLOAD_TOO_LARGE') throw error;
           // Stopped while streaming: the bytes read so far are not the file size.
-          if (code === 'UPLOAD_TOO_LARGE') tooLarge(uploadName?.name, undefined, false, networkLimit);
+          if (code === 'UPLOAD_TOO_LARGE')
+            tooLarge(uploadName?.name, undefined, false, networkLimit);
           fail();
         }
         if (capture?.notFile && !captured) failNotFile();
@@ -535,7 +541,7 @@ export async function exportSpreadsheet(
         }
         check();
         single();
-        delivered = true;
+        deliveredSink = upload;
         // Remote resolves this reference to the verified file it received.
         return {
           downloaded: true,
@@ -602,18 +608,23 @@ export async function exportSpreadsheet(
       if (channel) {
         const { name, bytes } = receipt.result!;
         const streamed = await streamFromPage(name, bytes, true);
+        // A network attachment during the read makes the click ambiguous.
+        single();
+        if (capture?.started) fail();
         if (href && siteAccessMode(href) !== 'interactive') fail();
         return { downloaded: true, file: await finishUpload(streamed, name, bytes, true) };
       }
       const data = await invoke('read');
       check();
       const file = downloadFile(receipt.result!, data);
+      single();
+      if (capture?.started) fail();
       if (href && siteAccessMode(href) !== 'interactive') fail();
       check();
       return { downloaded: true, file };
     } finally {
       await capture?.stop();
-      if (!delivered) upload?.abort();
+      for (const each of sinks) if (each !== deliveredSink) each.abort();
       chrome.debugger.onEvent.removeListener(listener);
       tabEvents?.removeListener(onCreated);
       await invoke('discard').catch(() => {});

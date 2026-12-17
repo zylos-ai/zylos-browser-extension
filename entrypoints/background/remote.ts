@@ -300,6 +300,13 @@ export function startRemoteBackground() {
         : undefined;
   }
   const downloadDelivery = new WeakMap<object, () => boolean>();
+  // A download result that will not reach the Agent: tell Remote to delete its
+  // completed upload now instead of after the unclaimed-upload TTL.
+  const discardUnsent = (result: unknown) => {
+    const uploadId = (result as { file?: { uploadId?: unknown } } | undefined)?.file?.uploadId;
+    if (typeof uploadId === 'string')
+      send({ type: 'upload-abort', uploadId, reason: 'not-delivered' });
+  };
   const canDownload = (taskId: string | undefined) =>
     !!downloadGrant &&
     taskId === downloadGrant.taskId &&
@@ -887,7 +894,10 @@ export function startRemoteBackground() {
         const outcome = item as { method?: string; status?: string; result?: object };
         if (outcome?.method !== 'download-file' || outcome.status !== 'success') continue;
         // Revalidate at the wire boundary, even if the round was interrupted.
-        if (!outcome.result || !downloadDelivery.get(outcome.result)?.()) return false;
+        if (!outcome.result || !downloadDelivery.get(outcome.result)?.()) {
+          discardUnsent(outcome.result);
+          return false;
+        }
         downloadDelivery.delete(outcome.result);
       }
       return send({ type: 'agent-request', ...request });
@@ -980,8 +990,10 @@ export function startRemoteBackground() {
             );
             assertActive();
             if (downloading) {
-              if (!allowed() || hasUpdates() || !result || typeof result !== 'object')
+              if (!allowed() || hasUpdates() || !result || typeof result !== 'object') {
+                discardUnsent(result);
                 throw taskStartError('DOWNLOAD_DISABLED');
+              }
               downloadDelivery.set(result, allowed);
             }
             incidents?.end(incidentOperation, 'completed');

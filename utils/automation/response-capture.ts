@@ -35,7 +35,6 @@ const DOWNLOAD_TYPES = new Set([
   'text/csv',
 ]);
 export const CHUNK_BYTES = 1024 * 1024;
-const LATE = Symbol('arrived after stop');
 
 function header(headers: Header[] | undefined, name: string) {
   const found = (headers ?? []).filter((h) => h.name.toLowerCase() === name);
@@ -167,10 +166,7 @@ export class ResponseCapture {
     const id = params?.requestId;
     if (typeof id !== 'string') return;
     this.pending.add(id);
-    // Judge a response by when it arrived, not when the queue reaches it: one
-    // that arrived before stop() still makes a second file ambiguous.
-    const arrived = { ...params, [LATE]: this.stopping };
-    this.queue = this.queue.then(() => this.paused(arrived)).catch(() => {});
+    this.queue = this.queue.then(() => this.paused(params)).catch(() => {});
   }
 
   private async resume(params: any) {
@@ -195,7 +191,6 @@ export class ResponseCapture {
 
   private inWindow(params: any) {
     return (
-      !params[LATE] &&
       this.armedAt > 0 &&
       Date.now() - this.armedAt <= this.options.windowMs &&
       params.frameId === this.options.frameId &&
@@ -203,26 +198,36 @@ export class ResponseCapture {
     );
   }
 
-  // A response belongs to this click when its main-frame request is same-origin,
-  // or when it ends a redirect chain whose first request was. Unrelated
-  // responses from other origins never qualify.
-  private ours(params: any) {
-    const url = params?.request?.url;
+  // Every hop a capture may pass through or end at gets the same checks:
+  // http(s), no credentials in the URL, and the site rules (allowUrl).
+  private eligible(url: unknown): URL | undefined {
     let parsed: URL | undefined;
     try {
-      parsed = new URL(url);
-    } catch {}
-    if (!parsed || !this.inWindow(params)) return false;
+      parsed = new URL(url as string);
+    } catch {
+      return undefined;
+    }
     if (
       !['https:', 'http:'].includes(parsed.protocol) ||
       parsed.username ||
       parsed.password ||
       !this.options.allowUrl(parsed.href)
     )
-      return false;
-    if (parsed.origin === this.options.origin) return true;
+      return undefined;
+    return parsed;
+  }
+
+  // A response belongs to this click when it is a same-origin main-frame
+  // response with no redirect before it, or when it ends a redirect chain in
+  // which every hop, from a same-origin start, passed eligible(). A refused
+  // hop anywhere breaks the chain, so a denied path cannot redirect its way
+  // to an allowed one.
+  private ours(params: any) {
+    const parsed = this.eligible(params?.request?.url);
+    if (!parsed || !this.inWindow(params)) return false;
     const from = params.redirectedRequestId;
-    return typeof from === 'string' && this.chain.has(from);
+    if (from !== undefined) return typeof from === 'string' && this.chain.has(from);
+    return parsed.origin === this.options.origin;
   }
 
   private matches(params: any) {
@@ -237,16 +242,16 @@ export class ResponseCapture {
       status >= 300 &&
       status < 400 &&
       !params.responseErrorReason &&
-      // A chain root has no predecessor; later hops must continue a known chain.
-      (params.redirectedRequestId === undefined
-        ? (() => {
-            try {
-              return new URL(params.request?.url).origin === this.options.origin;
-            } catch {
-              return false;
-            }
-          })() && this.inWindow(params)
-        : this.chain.has(params.redirectedRequestId) && this.inWindow(params))
+      this.inWindow(params) &&
+      // Every hop passes the same checks as a final response.
+      (() => {
+        const hop = this.eligible(params.request?.url);
+        if (!hop) return false;
+        // A chain root has no predecessor; later hops must continue a known chain.
+        return params.redirectedRequestId === undefined
+          ? hop.origin === this.options.origin
+          : this.chain.has(params.redirectedRequestId);
+      })()
     )
       this.chain.add(id);
     if (!isAttachment(params.responseStatusCode, params.responseHeaders)) {

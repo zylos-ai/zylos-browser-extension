@@ -227,7 +227,10 @@ describe('site rules for captured URLs', () => {
   it('leaves a same-origin attachment on a path the site check denies', async () => {
     const h = harness();
     const seen: string[] = [];
-    (h.capture as any).options.allowUrl = (url: string) => (seen.push(url), !url.includes('/billing/'));
+    (h.capture as any).options.allowUrl = (url: string) => (
+      seen.push(url),
+      !url.includes('/billing/')
+    );
     await h.capture.start();
     h.capture.arm();
     h.capture.event(
@@ -330,8 +333,53 @@ describe('redirect chains', () => {
     h.capture.event('Fetch.requestPaused', zip('r2', 'https://dl.test/v1.zip', 'r1'));
     await flush();
     await flush();
-    expect(seen).toEqual(['https://dl.test/v1.zip']);
+    expect(seen).toContain('https://dl.test/v1.zip');
     expect(h.capture.started).toBe(false);
+    await h.capture.stop();
+  });
+  const deny = (url: string) => !url.includes('/billing/');
+  it.each([
+    [
+      'a denied start redirected to an allowed CDN',
+      [
+        redirect('r1', origin + '/billing/invoices/42/download', 'x'),
+        zip('r2', 'https://cdn.test/inv42.pdf', 'r1'),
+      ],
+    ],
+    [
+      'a denied start redirected to an allowed same-origin path',
+      [
+        redirect('r1', origin + '/billing/invoices/42/download', 'x'),
+        zip('r2', origin + '/files/inv42.csv', 'r1'),
+      ],
+    ],
+    [
+      'a chain with a denied middle hop',
+      [
+        redirect('r1', origin + '/go', 'x'),
+        redirect('r2', origin + '/billing/sign', 'y', 'r1'),
+        zip('r3', 'https://cdn.test/inv42.pdf', 'r2'),
+      ],
+    ],
+  ])('does not capture %s', async (_, events) => {
+    const h = chained(deny);
+    await h.capture.start();
+    h.capture.arm();
+    for (const e of events) h.capture.event('Fetch.requestPaused', e);
+    await flush();
+    await flush();
+    expect(h.capture.started).toBe(false);
+    expect(h.methods()).not.toContain('Fetch.failRequest');
+    expect(h.methods()).not.toContain('Fetch.takeResponseBodyAsStream');
+    await h.capture.stop();
+  });
+  it('still captures when every hop passes the site check', async () => {
+    const h = chained(deny);
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', redirect('r1', origin + '/go', 'x'));
+    h.capture.event('Fetch.requestPaused', zip('r2', 'https://cdn.test/a.zip', 'r1'));
+    await vi.waitFor(() => expect(h.capture.result).toBeDefined());
     await h.capture.stop();
   });
   it('ignores redirects that happened before the click', async () => {
@@ -501,7 +549,17 @@ describe('button export over the network', () => {
       );
     });
     await expect(
-      exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+      exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        click,
+        () => {},
+        raw,
+      ),
     ).rejects.toHaveProperty('code');
     const methods = raw.mock.calls.map(([m]) => m);
     expect(methods).not.toContain('Fetch.takeResponseBodyAsStream');
@@ -512,12 +570,21 @@ describe('button export over the network', () => {
     const inner = raw.getMockImplementation()!;
     raw.mockImplementation(async (method: string) => {
       const out = await inner(method);
-      if (method === 'IO.close')
-        (globalThis as any).__emit('Fetch.requestPaused', paused('r2'));
+      if (method === 'IO.close') (globalThis as any).__emit('Fetch.requestPaused', paused('r2'));
       return out;
     });
     await expect(
-      exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+      exportSpreadsheet(
+        'button',
+        7,
+        'main',
+        origin + '/page',
+        'element',
+        send,
+        click,
+        () => {},
+        raw,
+      ),
     ).rejects.toHaveProperty('code', 'DOWNLOAD_UNAVAILABLE');
   });
   it('delivers the page’s own attachment response without replaying it', async () => {
@@ -585,7 +652,17 @@ describe('button export over the network', () => {
     try {
       const { send, raw, click } = setup(attachment, 'x'.repeat(10));
       await expect(
-        exportSpreadsheet('button', 7, 'main', origin + '/page', 'element', send, click, () => {}, raw),
+        exportSpreadsheet(
+          'button',
+          7,
+          'main',
+          origin + '/page',
+          'element',
+          send,
+          click,
+          () => {},
+          raw,
+        ),
       ).rejects.toMatchObject({
         code: 'DOWNLOAD_TOO_LARGE',
         message: expect.stringContaining('is larger than the 4-byte delivery limit'),
