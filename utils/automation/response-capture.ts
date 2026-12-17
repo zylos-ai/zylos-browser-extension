@@ -104,6 +104,7 @@ export class ResponseCapture {
   private candidate?: string;
   private ambiguous = false;
   private failed?: unknown;
+  private refused = false;
   private done?: CaptureResult;
   private stopping = false;
   private queue: Promise<unknown> = Promise.resolve();
@@ -122,6 +123,10 @@ export class ResponseCapture {
       // another origin (site access, scheme). Without it, only same-origin.
       allowRedirectTarget?: (url: string) => boolean;
       sink: (meta: CaptureMeta) => ChunkSink;
+      // True when the page kept a new-tab submission or link of this click in
+      // this tab. Its navigation must then deliver a file: any other final
+      // response (a page, an error) is aborted so the page is not replaced.
+      keptInTab?: () => boolean;
       windowMs: number;
       chunkBytes?: number;
     },
@@ -141,6 +146,12 @@ export class ResponseCapture {
 
   get started() {
     return !!this.candidate;
+  }
+
+  // A navigation kept in this tab answered with something other than a file
+  // and was aborted; the page was left as it was.
+  get notFile() {
+    return this.refused;
   }
 
   // Throws on ambiguity or a failed stream; returns the file once fully read.
@@ -234,8 +245,19 @@ export class ResponseCapture {
         : this.chain.has(params.redirectedRequestId) && this.inWindow(params))
     )
       this.chain.add(id);
-    if (!isAttachment(params.responseStatusCode, params.responseHeaders))
+    if (!isAttachment(params.responseStatusCode, params.responseHeaders)) {
+      const redirect =
+        typeof status === 'number' && status >= 300 && status < 400 && !params.responseErrorReason;
+      if (!redirect && !this.candidate && this.inWindow(params) && this.options.keptInTab) {
+        // CDP cannot query the page while this navigation is pending, so the
+        // page reports a kept navigation through an event before it starts.
+        if (this.options.keptInTab()) {
+          this.refused = true;
+          return this.abort(id);
+        }
+      }
       return this.resume(params);
+    }
     // An attachment outside the rules is not ours. Leave it to the browser,
     // unless a capture is in progress: then a second file is ambiguous.
     if (!this.matches(params) && !this.candidate) return this.resume(params);
@@ -251,7 +273,11 @@ export class ResponseCapture {
     const mimeType =
       header(headers, 'content-type')?.split(';')[0]!.trim().toLowerCase() ||
       'application/octet-stream';
-    const length = Number(header(headers, 'content-length'));
+    // Content-Length counts the encoded body; the stream is decoded. With a
+    // content coding the decoded size is unknown until the end.
+    const coding = header(headers, 'content-encoding')?.trim().toLowerCase();
+    const length =
+      coding && coding !== 'identity' ? NaN : Number(header(headers, 'content-length'));
     this.reading = this.read(id, {
       name: name || '',
       mimeType,

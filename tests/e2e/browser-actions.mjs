@@ -180,6 +180,9 @@ function fixture(url, port) {
     return `<!doctype html><meta charset="utf-8"><title>Edge exports</title>
     <style>a, button { display: block; margin-bottom: 5px }</style>
     <form method="post" action="/edge/new-tab" target="_blank"><button>New tab export</button></form>
+    <form method="post" action="/edge/page-tab" target="_blank"><button>New tab page</button></form>
+    <form method="post" action="/edge/page-tab"><input type="hidden" name="q" value="1"><button formaction="/edge/new-tab" formtarget="_blank">Formtarget export</button></form>
+    <button onclick="window.open('/edge/new-tab?popup=1')">Popup export</button>
     <a href="/edge/archive">Redirected archive</a>
     <a href="/edge/archive?link=1" download="archive.csv">Redirected link</a>
     <button onclick="location.href='http://localhost:${port}/edge/other-archive'">Unrelated archive</button>
@@ -533,7 +536,12 @@ try {
         res.end(csvFixture);
       };
       // The extension closes the still-blank tab before this response arrives.
-      if (req.url === '/edge/new-tab') return void setTimeout(() => attachment('new tab.csv'), 700);
+      if (req.url.startsWith('/edge/new-tab'))
+        return void setTimeout(() => attachment('new tab.csv'), 700);
+      if (req.url === '/edge/page-tab') {
+        res.setHeader('content-type', 'text/html');
+        return res.end('<!doctype html><title>Result page</title><p>Not a file</p>');
+      }
       if (req.url.startsWith('/edge/archive')) {
         res.writeHead(302, {
           location: `http://localhost:${site.address().port}/edge/other-archive`,
@@ -1076,7 +1084,14 @@ try {
       const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
       try {
         for (const [label, expected, requests, saved] of [
-          ['New tab export', 'DOWNLOAD_NEW_TAB', ['POST 127.0.0.1 /edge/new-tab'], []],
+          // Kept in this tab and captured: no new tab, page unchanged.
+          ['New tab export', 'new tab.csv', ['POST 127.0.0.1 /edge/new-tab'], []],
+          ['Formtarget export', 'new tab.csv', ['POST 127.0.0.1 /edge/new-tab'], []],
+          // Kept in this tab, but the result is a page: stopped, page unchanged.
+          ['New tab page', 'DOWNLOAD_NOT_FILE', ['POST 127.0.0.1 /edge/page-tab'], []],
+          // window.open is not retargeted: the blank tab is closed.
+          // The popup's request may be cancelled before it reaches the server.
+          ['Popup export', 'DOWNLOAD_NEW_TAB', null, []],
           [
             'Redirected archive',
             'archive.csv',
@@ -1125,7 +1140,12 @@ try {
             tabsBefore: tabsBefore.length,
             tabsAfter: pages.length,
           };
-          assert.deepEqual(edgeRequests, requests, label + ' requests');
+          if (requests) assert.deepEqual(edgeRequests, requests, label + ' requests');
+          else
+            assert.ok(
+              edgeRequests.every((r) => r === 'GET 127.0.0.1 /edge/new-tab?popup=1'),
+              label + ' requests',
+            );
           assert.equal(
             pages.length,
             tabsBefore.length,
@@ -1152,7 +1172,23 @@ try {
             });
           }
           if (label === 'Inert button') assert.ok(elapsedMs < 15000, 'early end: ' + elapsedMs);
-          if (label === 'New tab export') assert.ok(elapsedMs < 15000, 'new tab end: ' + elapsedMs);
+          if (label === 'Popup export') assert.ok(elapsedMs < 15000, 'new tab end: ' + elapsedMs);
+          // The page was not replaced (same document, script state intact).
+          {
+            const page = pages.find((t) => t.url === url + 'edge-export-fixture');
+            const { sessionId: pageSession } = await cdp('Target.attachToTarget', {
+              targetId: page.targetId,
+              flatten: true,
+            });
+            const alive = await cdp(
+              'Runtime.evaluate',
+              { expression: 'window.alive === 1', returnByValue: true },
+              pageSession,
+            );
+            await cdp('Target.detachFromTarget', { sessionId: pageSession });
+            measurement.pageAlive = alive.result.value;
+            assert.equal(measurement.pageAlive, true, label + ' page kept');
+          }
           assert.deepEqual(files, saved, label + ' download dir');
           measurements.push(measurement);
           console.log(JSON.stringify(measurement));

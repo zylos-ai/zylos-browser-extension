@@ -176,6 +176,27 @@ describe('ResponseCapture', () => {
     await h.capture.stop();
     expect(h.methods()).toContain('Fetch.failRequest');
   });
+  it('does not take an encoded Content-Length as the decoded size', async () => {
+    const h = harness();
+    const metas: unknown[] = [];
+    const sink = (h.capture as any).options.sink;
+    (h.capture as any).options.sink = (meta: unknown) => (metas.push(meta), sink(meta));
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event(
+      'Fetch.requestPaused',
+      paused('g', {
+        responseHeaders: [
+          ...attachment,
+          { name: 'Content-Encoding', value: 'gzip' },
+          { name: 'Content-Length', value: '3' },
+        ],
+      }),
+    );
+    for (let i = 0; i < 10; i++) await flush();
+    expect(h.capture.result).toMatchObject({ name: 'q4.csv', bytes: csv.length });
+    expect(metas[0]).not.toHaveProperty('declaredBytes');
+  });
   it('stop aborts an in-progress stream before disabling interception', async () => {
     const h = harness('x'.repeat(3000), 3, true);
     await h.capture.start();
@@ -284,6 +305,79 @@ describe('redirect chains', () => {
   });
 });
 
+describe('navigation kept in this tab', () => {
+  const html = [{ name: 'Content-Type', value: 'text/html' }];
+  function kept(answer: boolean) {
+    const h = harness();
+    (h.capture as any).options.keptInTab = () => answer;
+    return h;
+  }
+  it('aborts a non-file response of a kept navigation so the page stays', async () => {
+    const h = kept(true);
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event('Fetch.requestPaused', paused('p', { responseHeaders: html }));
+    await flush();
+    await flush();
+    expect(h.capture.notFile).toBe(true);
+    expect(h.calls.find(([m]) => m === 'Fetch.failRequest')?.[1]).toEqual({
+      requestId: 'p',
+      errorReason: 'Aborted',
+    });
+    expect(h.methods()).not.toContain('Fetch.continueResponse');
+  });
+  it('also aborts error responses and failed loads, but follows redirects', async () => {
+    const h = kept(true);
+    await h.capture.start();
+    h.capture.arm();
+    h.capture.event(
+      'Fetch.requestPaused',
+      paused('r', {
+        responseStatusCode: 302,
+        responseHeaders: [{ name: 'Location', value: '/next' }],
+      }),
+    );
+    h.capture.event(
+      'Fetch.requestPaused',
+      paused('e', { responseStatusCode: 500, responseHeaders: html }),
+    );
+    h.capture.event('Fetch.requestPaused', paused('n', { responseErrorReason: 'Failed' }));
+    for (let i = 0; i < 5; i++) await flush();
+    const byId = Object.fromEntries(h.calls.map(([m, p]) => [p.requestId, m]));
+    expect(byId).toMatchObject({
+      r: 'Fetch.continueResponse',
+      e: 'Fetch.failRequest',
+      n: 'Fetch.failRequest',
+    });
+  });
+  it('captures a kept attachment as usual and leaves other navigations alone', async () => {
+    const yes = kept(true);
+    await yes.capture.start();
+    yes.capture.arm();
+    yes.capture.event('Fetch.requestPaused', paused('a'));
+    for (let i = 0; i < 10; i++) await flush();
+    expect(yes.capture.result).toMatchObject({ name: 'q4.csv', bytes: csv.length });
+    expect(yes.capture.notFile).toBe(false);
+    const no = kept(false);
+    await no.capture.start();
+    no.capture.arm();
+    no.capture.event('Fetch.requestPaused', paused('p', { responseHeaders: html }));
+    await flush();
+    await flush();
+    expect(no.capture.notFile).toBe(false);
+    expect(no.methods()).toContain('Fetch.continueResponse');
+  });
+  it('ignores responses before the click', async () => {
+    const h = kept(true);
+    await h.capture.start();
+    h.capture.event('Fetch.requestPaused', paused('early', { responseHeaders: html }));
+    await flush();
+    await flush();
+    expect(h.capture.notFile).toBe(false);
+    expect(h.methods()).toContain('Fetch.continueResponse');
+  });
+});
+
 describe('ClickActivity', () => {
   it('tracks requests started after the click until they end', () => {
     let now = 0;
@@ -372,7 +466,7 @@ describe('button export over the network', () => {
       downloaded: true,
       file: { name: 'q4.csv', bytes: csv.length, data: btoa(csv), mimeType: 'text/csv' },
     });
-    const methods = raw.mock.calls.map(([m]) => m);
+    const methods = raw.mock.calls.map(([m]) => m).filter((m) => m.startsWith('Fetch.'));
     expect(methods[0]).toBe('Fetch.enable');
     expect(methods).toContain('Fetch.failRequest');
     expect(methods.at(-1)).toBe('Fetch.disable');
@@ -399,7 +493,7 @@ describe('button export over the network', () => {
       code: 'DOWNLOAD_TOO_LARGE',
       message: expect.stringContaining('104857600 bytes'),
     });
-    const methods = raw.mock.calls.map(([m]) => m);
+    const methods = raw.mock.calls.map(([m]) => m).filter((m) => m.startsWith('Fetch.'));
     expect(methods).not.toContain('IO.read');
     expect(methods).toContain('Fetch.failRequest');
     expect(methods.at(-1)).toBe('Fetch.disable');
@@ -490,6 +584,49 @@ describe('button export over the network', () => {
       vi.useRealTimers();
     }
   });
+  it('ends with DOWNLOAD_NOT_FILE when a kept new-tab result is a page', async () => {
+    const { send, raw } = setup();
+    let kept: { name: string; token: string } | undefined;
+    send.mockImplementation(async (_method: string, params?: Record<string, unknown>) => {
+      if (params?.objectId === 'element') {
+        kept = (params.arguments as { value: any }[])[4]!.value;
+        return { result: { objectId: 'handle' } };
+      }
+      return { result: {} };
+    });
+    const page = [{ name: 'Content-Type', value: 'text/html' }];
+    const task = exportSpreadsheet(
+      'button',
+      7,
+      'main',
+      origin + '/page',
+      'element',
+      send,
+      async () => {
+        const fire = (globalThis as any).__emit;
+        // A forged report (wrong token) is ignored: the first page continues.
+        fire('Runtime.bindingCalled', { name: kept!.name, payload: 'forged' });
+        fire('Fetch.requestPaused', paused('a', { responseHeaders: page }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // The page reports the kept navigation before its response arrives.
+        fire('Runtime.bindingCalled', { name: kept!.name, payload: kept!.token });
+        fire('Fetch.requestPaused', paused('p', { responseHeaders: page }));
+      },
+      () => {},
+      raw,
+    );
+    await expect(task).rejects.toMatchObject({ code: 'DOWNLOAD_NOT_FILE' });
+    expect(kept!.name).toMatch(/^__coco_[0-9a-f]{32}$/);
+    expect(kept!.token).toMatch(/^[0-9a-f]{32}$/);
+    const calls = raw.mock.calls as unknown as [string, any][];
+    const byId = Object.fromEntries(
+      calls.filter(([, p]) => p?.requestId).map(([m, p]) => [p.requestId, m]),
+    );
+    expect(byId).toEqual({ a: 'Fetch.continueResponse', p: 'Fetch.failRequest' });
+    expect(calls[0]).toEqual(['Runtime.addBinding', { name: kept!.name }]);
+    expect(calls.at(-1)).toEqual(['Runtime.removeBinding', { name: kept!.name }]);
+    expect(calls.map(([m]) => m)).toContain('Fetch.disable');
+  });
   it('disables interception when the command is stopped while waiting', async () => {
     const { send, raw } = setup();
     let stopped = false;
@@ -507,6 +644,11 @@ describe('button export over the network', () => {
       raw,
     );
     await expect(task).rejects.toMatchObject({ code: 'STOPPED' });
-    expect(raw.mock.calls.map(([m]) => m)).toEqual(['Fetch.enable', 'Fetch.disable']);
+    expect(raw.mock.calls.map(([m]) => m)).toEqual([
+      'Runtime.addBinding',
+      'Fetch.enable',
+      'Fetch.disable',
+      'Runtime.removeBinding',
+    ]);
   });
 });

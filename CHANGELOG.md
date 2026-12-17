@@ -26,6 +26,16 @@
   a new tab (for example a `target="_blank"` form), which cannot be captured;
   such a tab is closed at once while still blank, cancelling its request so
   the browser does not save a copy.
+- Button-mode downloads capture exports that open in a new tab
+  (`target="_blank"` forms, `formtarget`, `<base target>`, script
+  `form.submit()`, `<a target="_blank">`): during interception the page keeps
+  that one same-origin submission in the current tab for the agent's click
+  (within 10 s, once) and restores the attribute at once. If the response is
+  not a file, the navigation is aborted and the page stays unchanged
+  (`DOWNLOAD_NOT_FILE`). `window.open` and other cases keep `DOWNLOAD_NEW_TAB`.
+- Network captures no longer treat an encoded `Content-Length` (gzip etc.) as
+  the decoded size; such attachments (for example the BLS xlsx export) failed
+  with `DOWNLOAD_UNAVAILABLE`.
 - Link-mode downloads report a redirect as `DOWNLOAD_REDIRECTED` without
   reading its target.
 

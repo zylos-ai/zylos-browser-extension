@@ -1,9 +1,19 @@
 // Used only on the observed element. Link mode runs in a fresh isolated world.
 // Button mode observes a page-generated Blob (even if immediately revoked).
 // Never read a disk path, a previous download or an agent-supplied URL.
-async function prepareExport(mode, limit, origin, href) {
+async function prepareExport(mode, limit, origin, href, retarget) {
   if (!this.isConnected || window !== top || location.origin !== origin) return null;
   let file, url, name, restore, closed, status, adopt;
+  // Set when a new-tab submission or link of this click was kept in this tab.
+  // `retarget` names a one-command CDP binding and a token: the extension must
+  // learn this before the navigation's response, when CDP cannot reach the
+  // page. Take the binding off the global object at once.
+  let retargeted = false;
+  let signal = null;
+  if (retarget && typeof retarget.name === 'string' && typeof retarget.token === 'string') {
+    signal = typeof window[retarget.name] === 'function' ? window[retarget.name] : null;
+    delete window[retarget.name];
+  }
   const target = this;
   const download = mode === 'link' ? target.getAttribute('download') : null;
   const unchanged = () =>
@@ -111,7 +121,89 @@ async function prepareExport(mode, limit, origin, href) {
       }
       if (clickEvent || !e.composedPath().includes(target)) return discard();
       clickEvent = e;
+      clickedAt = Date.now();
+      const anchor = e.composedPath().find((node) => node instanceof HTMLAnchorElement);
+      if (anchor && !anchor.hasAttribute('download')) keepInTab(anchor, null, anchor.href);
     };
+    // A new-tab result (form target=_blank, formtarget, <a target=_blank>)
+    // cannot be captured: CDP cannot pause a new tab's first request. When the
+    // extension intercepts this tab's navigations, keep that one submission or
+    // link in this tab for one navigation and restore the attribute at once.
+    // The extension aborts it unless the response is a file, so the page is
+    // never navigated away. Only same-origin http(s) destinations, only within
+    // RETARGET_MS of the agent's click, only once. Named targets that are
+    // frames on this page, and window.open(), are left alone.
+    const RETARGET_MS = 10000;
+    let clickedAt = 0;
+    const formSubmit = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'submit');
+    const opensWindow = (value) => {
+      const name = (value || '').trim();
+      if (!name || ['_self', '_parent', '_top'].includes(name.toLowerCase())) return false;
+      if (name.toLowerCase() === '_blank') return true;
+      // A named target that is a frame on this page is not a new tab.
+      for (const frame of document.querySelectorAll('iframe, frame'))
+        if (frame.name === name) return false;
+      return true;
+    };
+    function keepInTab(owner, submitter, destination) {
+      if (!signal || retargeted || closed || !clickedAt || Date.now() - clickedAt > RETARGET_MS)
+        return;
+      let dest;
+      try {
+        dest = new URL(destination, document.baseURI);
+      } catch {
+        return;
+      }
+      if (
+        dest.origin !== origin ||
+        !['https:', 'http:'].includes(dest.protocol) ||
+        dest.username ||
+        dest.password
+      )
+        return;
+      // The element whose attribute decides the target: formtarget, then
+      // target, then <base target>. Override on the deciding element only.
+      const holder = submitter?.hasAttribute('formtarget') ? submitter : owner;
+      const attr = holder === submitter ? 'formtarget' : 'target';
+      const had = holder.hasAttribute(attr);
+      const before = holder.getAttribute(attr);
+      const effective = had
+        ? before
+        : document.querySelector('base[target]')?.getAttribute('target') || '';
+      if (!opensWindow(effective)) return;
+      retargeted = true;
+      try {
+        signal(retarget.token);
+      } catch {
+        return;
+      }
+      holder.setAttribute(attr, '_self');
+      // The target is chosen synchronously after the event; restore right after.
+      setTimeout(() => {
+        if (holder.getAttribute(attr) !== '_self') return;
+        if (had) holder.setAttribute(attr, before);
+        else holder.removeAttribute(attr);
+      }, 0);
+    }
+    const submitterOf = (event) =>
+      event.submitter instanceof HTMLElement && event.submitter.form === event.target
+        ? event.submitter
+        : null;
+    const onSubmit = (e) => {
+      const form = e.target;
+      if (!(form instanceof HTMLFormElement) || !clickEvent) return;
+      const submitter = submitterOf(e);
+      keepInTab(
+        form,
+        submitter,
+        submitter?.hasAttribute('formaction') ? submitter.formAction : form.action,
+      );
+    };
+    // form.submit() fires no submit event.
+    function submit() {
+      if (this instanceof HTMLFormElement && clickEvent) keepInTab(this, null, this.action);
+      return Reflect.apply(formSubmit.value, this, arguments);
+    }
     const descriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
     const clickDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'click');
     const dispatchDescriptor = Object.getOwnPropertyDescriptor(
@@ -124,7 +216,9 @@ async function prepareExport(mode, limit, origin, href) {
       typeof clickDescriptor?.value !== 'function' ||
       !clickDescriptor.configurable ||
       typeof dispatchDescriptor?.value !== 'function' ||
-      !dispatchDescriptor.configurable
+      !dispatchDescriptor.configurable ||
+      typeof formSubmit?.value !== 'function' ||
+      !formSubmit.configurable
     )
       return null;
     const decodeData = (href) => {
@@ -189,6 +283,9 @@ async function prepareExport(mode, limit, origin, href) {
     }
     function click() {
       if (intercept(this)) return;
+      // A script opening a new-tab link right after the click (same rules).
+      if (clickEvent && this instanceof HTMLAnchorElement && !this.hasAttribute('download'))
+        keepInTab(this, null, this.href);
       return Reflect.apply(clickDescriptor.value, this, arguments);
     }
     function dispatchEvent(event) {
@@ -200,6 +297,9 @@ async function prepareExport(mode, limit, origin, href) {
     }
     restore = () => {
       window.removeEventListener('click', onClick, true);
+      window.removeEventListener('submit', onSubmit, true);
+      if (Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'submit')?.value === submit)
+        Object.defineProperty(HTMLFormElement.prototype, 'submit', formSubmit);
       if (Object.getOwnPropertyDescriptor(URL, 'createObjectURL')?.value === capture)
         Object.defineProperty(URL, 'createObjectURL', descriptor);
       if (Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'click')?.value === click)
@@ -218,6 +318,10 @@ async function prepareExport(mode, limit, origin, href) {
       value: dispatchEvent,
     });
     window.addEventListener('click', onClick, true);
+    if (signal) {
+      Object.defineProperty(HTMLFormElement.prototype, 'submit', { ...formSubmit, value: submit });
+      window.addEventListener('submit', onSubmit, true);
+    }
     status = () => {
       if (!triggers) return null;
       if (triggers > 1 || !file) return { state: 'invalid' };
@@ -239,6 +343,7 @@ async function prepareExport(mode, limit, origin, href) {
   return async function (op, offset) {
     if (closed) return null;
     if (op === 'status') return status ? status() : null;
+    if (op === 'retargeted') return retargeted;
     // One bounded chunk of the observed file, Base64. The caller assembles.
     if (op === 'chunk') {
       // Link mode has no status; its file exists only after a complete fetch.
