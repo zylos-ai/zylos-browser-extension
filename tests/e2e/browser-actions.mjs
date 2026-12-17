@@ -95,7 +95,29 @@ const xlsxFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.
 const xlsFixture = await fs.readFile(path.join(root, 'tests/e2e/fixtures/sales.xls'));
 const exportRequests = [];
 let csvRequests = 0;
+// POST exports: the page's own request is the only one; it must not be replayed.
+const postRequests = [];
+const bigBase = (await import('node:crypto')).randomBytes(1024 * 1024);
+const BIG_CHUNKS = 100;
+const bigServed = {};
 function fixture(url, port) {
+  if (url === '/post-export-fixture')
+    return `<!doctype html><meta charset="utf-8"><title>POST exports</title>
+    <form method="post" action="/post-export"><input type="hidden" name="report" value="q4"><button>POST export</button></form>
+    <form method="post" action="/post-export-slow"><button>Slow POST export</button></form>
+    <form method="post" action="/post-export-big"><button>Big chunked export</button></form>
+    <form method="post" action="/post-export-big?declared=1"><button>Big declared export</button></form>
+    <button onclick="fetchExport()">Fetch export</button>
+    <script>
+    window.alive = 1;
+    async function fetchExport() {
+      const response = await fetch('/fetch-export', { method: 'POST' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'fetched.csv';
+      link.click();
+    }
+    </script>`;
   if (url === '/export-fixture')
     return `<!doctype html><meta charset="utf-8">
     <style>a { display: block; width: fit-content; margin-bottom: 5px }</style>
@@ -285,6 +307,63 @@ body{font:16px sans-serif;margin:20px}button,input,select{margin:5px;padding:8px
 }
 try {
   site = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url.startsWith('/post-export')) {
+      postRequests.push(req.url);
+      req.resume();
+      if (req.url === '/post-export') {
+        res.setHeader('content-type', 'text/csv');
+        res.setHeader('content-disposition', 'attachment; filename="q4 sales.csv"');
+        return res.end(csvFixture);
+      }
+      if (req.url === '/post-export-slow') {
+        // A server-side export that finishes later, then redirects to the file.
+        setTimeout(() => {
+          res.writeHead(303, { location: '/post-export-ready?id=slow' });
+          res.end();
+        }, 5000);
+        return;
+      }
+      if (req.url.startsWith('/post-export-big')) {
+        const declared = req.url.endsWith('declared=1');
+        const hash = (0, require('node:crypto').createHash)('sha256');
+        res.setHeader('content-type', 'application/octet-stream');
+        res.setHeader('content-disposition', 'attachment; filename="big.bin"');
+        if (declared) res.setHeader('content-length', String(BIG_CHUNKS * bigBase.length));
+        let i = 0;
+        let sent = 0;
+        const write = () => {
+          while (i < BIG_CHUNKS) {
+            const chunk = Buffer.from(bigBase);
+            chunk.writeUInt32BE(i++, 0);
+            hash.update(chunk);
+            sent += chunk.length;
+            if (!res.write(chunk)) return res.once('drain', write);
+          }
+          res.end();
+          bigServed[declared ? 'declared' : 'chunked'] = {
+            bytes: sent,
+            sha256: hash.digest('hex'),
+          };
+        };
+        res.on('close', () => {
+          if (i < BIG_CHUNKS) bigServed[declared ? 'declared' : 'chunked'] = { aborted: sent };
+        });
+        return write();
+      }
+    }
+    if (req.url === '/post-export-ready?id=slow') {
+      postRequests.push(req.method + ' ' + req.url);
+      res.setHeader('content-type', 'text/csv; charset=utf-8');
+      res.setHeader('content-disposition', "attachment; filename*=UTF-8''slow%20report.csv");
+      return res.end(csvFixture);
+    }
+    if (req.method === 'POST' && req.url === '/fetch-export') {
+      postRequests.push(req.url);
+      req.resume();
+      res.setHeader('content-type', 'text/csv');
+      res.setHeader('content-disposition', 'attachment; filename="fetched.csv"');
+      return res.end(csvFixture);
+    }
     if (req.url === '/files/manual.pdf') {
       res.setHeader('content-type', 'application/pdf');
       return res.end(pdfFixture);
@@ -730,6 +809,113 @@ try {
         ['GET', 'invalid'],
         ['GET', 'inline'],
       ]);
+    } finally {
+      await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
+    }
+  });
+  await check('task POST downloads', async () => {
+    const directory = path.join(profile, 'post-downloads');
+    await fs.mkdir(directory);
+    await cdp('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+    try {
+      for (const [label, name, expected] of [
+        ['POST export', 'q4 sales.csv', ['/post-export']],
+        [
+          'Slow POST export',
+          'slow report.csv',
+          ['/post-export-slow', 'GET /post-export-ready?id=slow'],
+        ],
+        // fetch() + Blob link: not a navigation, so not intercepted. The Blob is
+        // created after an await, outside the click handler the Blob observer
+        // binds to, so it is refused and the browser keeps its own download.
+        ['Fetch export', 'unavailable', ['/fetch-export']],
+        ['Big chunked export', null, ['/post-export-big']],
+        ['Big declared export', null, ['/post-export-big?declared=1']],
+      ]) {
+        postRequests.length = 0;
+        const request0 = await askLoop('Share task POST export via ' + label);
+        let request = request0;
+        const action = async (method, params) => {
+          await decision(request, { kind: 'actions', actions: [{ method, params }] });
+          request = await nextRound(request);
+          return request.request.execution;
+        };
+        await action('open', { url: url + 'post-export-fixture' });
+        const ref = refIn(request, label);
+        const heap = [];
+        const sampler = setInterval(async () => {
+          try {
+            heap.push((await cdp('Runtime.getHeapUsage', {}, workerSession)).usedSize);
+          } catch {}
+        }, 250);
+        const begun = Date.now();
+        const execution = await action('download-file', { ref, mode: 'button' }).finally(() =>
+          clearInterval(sampler),
+        );
+        const elapsedMs = Date.now() - begun;
+        const receipt = execution.results[0];
+        assert.deepEqual(postRequests, expected, label + ' requests');
+        const page = await cdp('Target.getTargets');
+        const tab = page.targetInfos.find((t) => t.url.includes('post-export'));
+        assert.ok(
+          tab,
+          label + ': page left the fixture: ' + JSON.stringify(page.targetInfos.map((t) => t.url)),
+        );
+        assert.equal(tab.url, url + 'post-export-fixture', label + ' page url');
+        const files = await fs.readdir(directory);
+        const measurement = {
+          export: label,
+          elapsedMs,
+          workerHeapMaxBytes: Math.max(0, ...heap),
+          downloadDir: files,
+        };
+        if (name === 'unavailable') {
+          assert.equal(receipt.error?.code, 'DOWNLOAD_UNAVAILABLE', JSON.stringify(receipt));
+          measurement.error = receipt.error.code;
+          measurement.downloadDir = await eventually(async () => {
+            const saved = await fs.readdir(directory);
+            return saved.includes('fetched.csv') && saved;
+          });
+          files.splice(0, files.length, ...measurement.downloadDir);
+        } else if (name) {
+          assert.equal(receipt.status, 'success', label + ': ' + JSON.stringify(receipt.error));
+          const file = receipt.result.file;
+          assert.equal(file.name, name);
+          const bytes = await fs.readFile(file.path);
+          assert.deepEqual(bytes, Buffer.from(csvFixture));
+          measurement.agentSha256 = require('node:crypto')
+            .createHash('sha256')
+            .update(bytes)
+            .digest('hex');
+          measurement.serverSha256 = require('node:crypto')
+            .createHash('sha256')
+            .update(csvFixture)
+            .digest('hex');
+        } else {
+          assert.equal(receipt.status, 'error', label);
+          assert.equal(receipt.error.code, 'DOWNLOAD_TOO_LARGE', JSON.stringify(receipt.error));
+          measurement.error = receipt.error.message;
+          measurement.served = await eventually(
+            () => bigServed[label.includes('declared') ? 'declared' : 'chunked'],
+          );
+          delete bigServed.declared;
+          delete bigServed.chunked;
+        }
+        // The browser saved nothing for network captures (Fetch export is a
+        // page Blob download: the browser keeps its own copy as before).
+        if (label !== 'Fetch export') assert.deepEqual(files, [], label + ' download dir');
+        const calls = await workerEval('debuggerCalls.filter((m) => /^(Fetch|IO)\\./.test(m))');
+        measurement.fetchCalls = [...new Set(calls)];
+        assert.equal(
+          calls.filter((m) => m === 'Fetch.enable').length,
+          calls.filter((m) => m === 'Fetch.disable').length,
+        );
+        await workerEval('debuggerCalls.length = 0');
+        measurements.push(measurement);
+        console.log(JSON.stringify(measurement));
+        await finishLoop(request, 'POST export checked');
+        for (const f of files) await fs.rm(path.join(directory, f));
+      }
     } finally {
       await cdp('Browser.setDownloadBehavior', { behavior: 'default' });
     }

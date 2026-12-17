@@ -5,6 +5,12 @@ import { looksLikeSecret, pageOrigin } from './network-observation';
 import { siteAccessMode } from '../site-access';
 import { otpSecrets, passwordSecrets } from '../otp-secrets';
 import type { Send } from './frames';
+import { BoundedSink, ResponseCapture, type CaptureResult, type RawSend } from './response-capture';
+
+// A button may submit a form or start a server-side export whose attachment
+// arrives long after the click. The blob path keeps its short window.
+export const NETWORK_WAIT_MS = 150_000;
+const BLOB_WAIT_MS = 20_000;
 
 // The whole file travels as Base64 inside one decision envelope. Remote's
 // WebSocket accepts 8 MiB per message and both sides cap one request's
@@ -133,6 +139,7 @@ export async function exportSpreadsheet(
   send: Send,
   click: () => Promise<unknown>,
   check: () => void,
+  raw?: RawSend,
 ) {
   const origin = pageOrigin(page);
   if (!origin) fail();
@@ -189,33 +196,96 @@ export async function exportSpreadsheet(
     return response.result?.value;
   };
   const receipt = new DownloadReceipt(frameId, origin);
+  // Button exports may answer with a network attachment (form POST, server
+  // export). Take that response from the page's own request instead of
+  // replaying it; the browser does not save it.
+  let sink: BoundedSink | undefined;
+  const capture =
+    mode === 'button' && raw
+      ? new ResponseCapture({
+          frameId,
+          origin,
+          raw,
+          windowMs: NETWORK_WAIT_MS,
+          sink: (meta) => {
+            if (meta.declaredBytes !== undefined && meta.declaredBytes > EXPORT_BYTES)
+              tooLarge(meta.name, meta.declaredBytes, false);
+            return (sink = new BoundedSink(EXPORT_BYTES));
+          },
+        })
+      : undefined;
   const listener = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
-    if (source.tabId === tabId && !source.sessionId) receipt.event(method, params);
+    if (source.tabId !== tabId || source.sessionId) return;
+    receipt.event(method, params);
+    capture?.event(method, params);
   };
   chrome.debugger.onEvent.addListener(listener);
   try {
     check();
     if (mode === 'link') {
       if ((await invoke('save')) !== true) fail();
-    } else await click();
-    const deadline = Date.now() + 20000;
-    while (!receipt.result) {
+    } else {
+      if (capture) {
+        await capture.start();
+        check();
+        capture.arm();
+      }
+      await click();
+    }
+    const started = Date.now();
+    let network: CaptureResult | undefined;
+    while (true) {
       check();
-      if (Date.now() > deadline) fail('DOWNLOAD_NOT_CONFIRMED');
+      let captured;
+      try {
+        captured = capture?.result;
+      } catch (error) {
+        if ((error as { code?: string }).code === 'DOWNLOAD_TOO_LARGE') throw error;
+        fail();
+      }
+      if (captured) {
+        if (receipt.result) fail();
+        network = captured;
+        break;
+      }
+      if (receipt.result) {
+        if (capture?.started) fail();
+        break;
+      }
+      const elapsed = Date.now() - started;
+      // Without interception the blob window applies. With it, keep waiting for
+      // a slow server export; a stream in progress is bounded by the command.
+      if (elapsed > (capture ? NETWORK_WAIT_MS : BLOB_WAIT_MS) && !capture?.started)
+        fail('DOWNLOAD_NOT_CONFIRMED');
       await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    if (network) {
+      await capture!.stop();
+      check();
+      if (!sink || sink.overflow || network.bytes !== sink.bytes)
+        tooLarge(network.name, network.bytes, false);
+      const data = sink.base64();
+      sink = undefined;
+      const file = downloadFile(
+        { name: network.name, url: '', guid: '', bytes: network.bytes },
+        data,
+      );
+      check();
+      return { downloaded: true, file };
     }
     check();
     // Compare inside the extension. Never disclose a different download's
     // Blob URL to a page script, even if that script replaced built-ins.
-    if ((await invoke('source')) !== receipt.result.url) fail();
+    if ((await invoke('source')) !== receipt.result!.url) fail();
     check();
     const data = await invoke('read');
     check();
-    const file = downloadFile(receipt.result, data);
+    const file = downloadFile(receipt.result!, data);
     if (href && siteAccessMode(href) !== 'interactive') fail();
     check();
     return { downloaded: true, file };
   } finally {
+    await capture?.stop();
     chrome.debugger.onEvent.removeListener(listener);
     await invoke('discard').catch(() => {});
     await send('Runtime.releaseObject', { objectId: handle }).catch(() => {});

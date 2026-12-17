@@ -236,6 +236,8 @@ export const OPERATION_TIMEOUT_MS: Partial<Record<string, number | null>> = {
   snapshot: 60_000,
   'wait-for-page': 60_000,
   'read-page': 30_000,
+  // A button export may wait for a slow server response (see NETWORK_WAIT_MS).
+  'download-file': 180_000,
   ...Object.fromEntries(UNTIMED_METHODS.map((method) => [method, null])),
 };
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000;

@@ -1,0 +1,285 @@
+// Network capture of a page's own attachment response (button exports, form
+// POSTs). The page sends its request exactly once; the extension never replays
+// it. CDP Fetch pauses main-frame Document responses only, so fetch/XHR traffic
+// is never touched. A matching attachment body is streamed in bounded chunks to
+// a sink, then the request is failed so the browser saves nothing.
+//
+// Callers must keep interception short: enable right before the agent's click,
+// disable on success, error and timeout.
+
+export type RawSend = (method: string, params?: Record<string, unknown>) => Promise<any>;
+export type CaptureMeta = { name: string; mimeType: string; declaredBytes?: number };
+export interface ChunkSink {
+  // Resolve before the next chunk is read (backpressure). Throwing aborts capture.
+  chunk(bytes: Uint8Array): void | Promise<void>;
+}
+export type CaptureResult = { name: string; mimeType: string; bytes: number };
+type Header = { name: string; value: string };
+
+// Content types a browser would not render in a tab and offers as a download.
+const DOWNLOAD_TYPES = new Set([
+  'application/octet-stream',
+  'application/force-download',
+  'application/x-download',
+  'application/download',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/gzip',
+  'application/x-gzip',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+  'text/csv',
+]);
+export const CHUNK_BYTES = 1024 * 1024;
+
+function header(headers: Header[] | undefined, name: string) {
+  const found = (headers ?? []).filter((h) => h.name.toLowerCase() === name);
+  // Duplicate security-relevant headers make attribution ambiguous.
+  return found.length === 1 ? found[0]!.value : found.length ? null : undefined;
+}
+
+// Returns the filename of an attachment disposition, '' when the disposition is
+// an attachment without a usable name, or null when it is not an attachment.
+export function dispositionName(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const [kind, ...params] = value.split(';').map((part) => part.trim());
+  if (kind?.toLowerCase() !== 'attachment') return null;
+  let plain: string | undefined, extended: string | undefined;
+  for (const param of params) {
+    if (!param) continue;
+    const match = /^(filename\*?)\s*=\s*(.*)$/i.exec(param);
+    if (!match) continue;
+    const key = match[1]!.toLowerCase();
+    const raw = match[2]!;
+    if (key === 'filename') {
+      if (plain !== undefined) return '';
+      const quoted = /^"([^"\\]*)"$/.exec(raw);
+      plain = quoted ? quoted[1]! : /^[\w.() -]+$/.test(raw) ? raw : '';
+    } else {
+      if (extended !== undefined) return '';
+      const ext = /^UTF-8''([\w.%~()-]+)$/i.exec(raw);
+      try {
+        extended = ext ? decodeURIComponent(ext[1]!) : '';
+      } catch {
+        extended = '';
+      }
+    }
+  }
+  return extended || plain || '';
+}
+
+export function isAttachment(status: number | undefined, headers: Header[] | undefined) {
+  if (status !== 200) return false;
+  const disposition = header(headers, 'content-disposition');
+  if (disposition === null) return true; // duplicates: treat as candidate, then reject on name
+  if (dispositionName(disposition) !== null) return true;
+  const type = header(headers, 'content-type')?.split(';')[0]!.trim().toLowerCase();
+  return !!type && DOWNLOAD_TYPES.has(type);
+}
+
+function urlName(url: string) {
+  try {
+    const base = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+    return /\.[^.]+$/.test(base) ? base : '';
+  } catch {
+    return '';
+  }
+}
+
+function decode(data: string, base64: boolean) {
+  if (!base64) return new TextEncoder().encode(data);
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export class ResponseCapture {
+  private enabled = false;
+  private armedAt = 0;
+  private candidate?: string;
+  private ambiguous = false;
+  private failed?: unknown;
+  private done?: CaptureResult;
+  private stopping = false;
+  private queue: Promise<unknown> = Promise.resolve();
+  private reading?: Promise<void>;
+  private pending = new Set<string>();
+
+  constructor(
+    private options: {
+      frameId: string;
+      origin: string;
+      raw: RawSend;
+      sink: (meta: CaptureMeta) => ChunkSink;
+      windowMs: number;
+      chunkBytes?: number;
+    },
+  ) {}
+
+  async start() {
+    await this.options.raw('Fetch.enable', {
+      patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }],
+    });
+    this.enabled = true;
+  }
+
+  // Called immediately before the agent's own click/submit.
+  arm() {
+    this.armedAt = Date.now();
+  }
+
+  get started() {
+    return !!this.candidate;
+  }
+
+  // Throws on ambiguity or a failed stream; returns the file once fully read.
+  get result(): CaptureResult | undefined {
+    if (this.ambiguous) throw Object.assign(new Error('ambiguous'), { code: 'DOWNLOAD_AMBIGUOUS' });
+    if (this.failed) throw this.failed;
+    return this.done;
+  }
+
+  event(method: string, params: any) {
+    if (method !== 'Fetch.requestPaused' || !this.enabled) return;
+    const id = params?.requestId;
+    if (typeof id !== 'string') return;
+    this.pending.add(id);
+    this.queue = this.queue.then(() => this.paused(params)).catch(() => {});
+  }
+
+  private async resume(params: any) {
+    const id = params.requestId;
+    try {
+      // Error responses and request-stage pauses resume as requests.
+      if (params.responseStatusCode === undefined || params.responseErrorReason)
+        await this.options.raw('Fetch.continueRequest', { requestId: id });
+      else await this.options.raw('Fetch.continueResponse', { requestId: id });
+    } finally {
+      this.pending.delete(id);
+    }
+  }
+
+  private async abort(id: string) {
+    try {
+      await this.options.raw('Fetch.failRequest', { requestId: id, errorReason: 'Aborted' });
+    } finally {
+      this.pending.delete(id);
+    }
+  }
+
+  private matches(params: any) {
+    const url = params?.request?.url;
+    let origin = '';
+    try {
+      origin = new URL(url).origin;
+    } catch {}
+    return (
+      !this.stopping &&
+      this.armedAt > 0 &&
+      Date.now() - this.armedAt <= this.options.windowMs &&
+      params.frameId === this.options.frameId &&
+      params.resourceType === 'Document' &&
+      origin === this.options.origin &&
+      isAttachment(params.responseStatusCode, params.responseHeaders)
+    );
+  }
+
+  private async paused(params: any) {
+    const id: string = params.requestId;
+    if (!isAttachment(params.responseStatusCode, params.responseHeaders))
+      return this.resume(params);
+    // An attachment outside the rules is not ours. Leave it to the browser,
+    // unless a capture is in progress: then a second file is ambiguous.
+    if (!this.matches(params) && !this.candidate) return this.resume(params);
+    if (this.candidate) {
+      this.ambiguous = true;
+      return this.abort(id);
+    }
+    this.candidate = id;
+    const headers = params.responseHeaders as Header[];
+    const disposition = header(headers, 'content-disposition');
+    const name =
+      disposition === null ? '' : (dispositionName(disposition) ?? urlName(params.request.url));
+    const mimeType =
+      header(headers, 'content-type')?.split(';')[0]!.trim().toLowerCase() ||
+      'application/octet-stream';
+    const length = Number(header(headers, 'content-length'));
+    this.reading = this.read(id, {
+      name: name || '',
+      mimeType,
+      ...(Number.isSafeInteger(length) && length > 0 ? { declaredBytes: length } : {}),
+    });
+    // Do not block other paused requests behind a long stream.
+  }
+
+  private async read(id: string, meta: CaptureMeta) {
+    let stream: string | undefined;
+    let bytes = 0;
+    try {
+      const sink = this.options.sink(meta);
+      ({ stream } = await this.options.raw('Fetch.takeResponseBodyAsStream', { requestId: id }));
+      if (typeof stream !== 'string') throw new Error('no stream');
+      while (true) {
+        if (this.ambiguous || this.stopping) throw new Error('aborted');
+        const chunk = await this.options.raw('IO.read', {
+          handle: stream,
+          size: this.options.chunkBytes ?? CHUNK_BYTES,
+        });
+        if (chunk.data) {
+          const part = decode(chunk.data, !!chunk.base64Encoded);
+          bytes += part.byteLength;
+          await sink.chunk(part);
+        }
+        if (chunk.eof) break;
+      }
+      if (meta.declaredBytes !== undefined && meta.declaredBytes !== bytes)
+        throw new Error('length mismatch');
+      this.done = { name: meta.name, mimeType: meta.mimeType, bytes };
+    } catch (error) {
+      this.failed ??= error;
+    } finally {
+      if (stream) await this.options.raw('IO.close', { handle: stream }).catch(() => {});
+      // Never let the browser save it; the page stays where it was.
+      await this.abort(id).catch(() => {});
+    }
+  }
+
+  // Always call. Resolves every paused request before disabling interception:
+  // Fetch.disable would otherwise release a held attachment to the browser.
+  async stop() {
+    this.stopping = true;
+    await this.reading?.catch(() => {});
+    await this.queue.catch(() => {});
+    for (const id of [...this.pending]) await this.abort(id).catch(() => {});
+    if (this.enabled) await this.options.raw('Fetch.disable').catch(() => {});
+    this.enabled = false;
+  }
+}
+
+// Production sink: the existing Agent delivery path carries one attachment of
+// at most `limit` bytes in a single message. There is no chunked transport to
+// the Agent yet, so larger files are counted (not kept) and reported by size.
+export class BoundedSink implements ChunkSink {
+  private parts: Uint8Array[] = [];
+  bytes = 0;
+  constructor(private limit: number) {}
+  chunk(bytes: Uint8Array) {
+    this.bytes += bytes.byteLength;
+    if (this.bytes > this.limit) this.parts = [];
+    else this.parts.push(bytes);
+  }
+  get overflow() {
+    return this.bytes > this.limit;
+  }
+  base64() {
+    if (this.overflow) return undefined;
+    let binary = '';
+    for (const part of this.parts)
+      for (let i = 0; i < part.length; i += 8192)
+        binary += String.fromCharCode(...part.subarray(i, i + 8192));
+    return btoa(binary);
+  }
+}
