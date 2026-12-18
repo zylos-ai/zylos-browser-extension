@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.20.4] - 2026-12-18
+
+Upgrade together with zylos-browser-remote 0.14.1 for task file downloads up to
+500 MiB. With an older Remote, downloads over ~4 minutes are cancelled and
+files over 128 MiB are refused.
+
 ### Added
 
 - Large task downloads (OPENM-1133): a download continues while bytes keep
