@@ -98,6 +98,9 @@ function decode(data: string, base64: boolean) {
   return bytes;
 }
 
+// Upper bound on waiting for the reader after its stream was closed.
+export const STOP_READ_MS = 5_000;
+
 export class ResponseCapture {
   private enabled = false;
   private armedAt = 0;
@@ -109,6 +112,8 @@ export class ResponseCapture {
   private stopping = false;
   private queue: Promise<unknown> = Promise.resolve();
   private reading?: Promise<void>;
+  // The stream being read, so stop() can close it under a read that never returns.
+  private streaming?: { id: string; stream?: string };
   private pending = new Set<string>();
   // Fetch request ids of redirect responses in a chain that started with a
   // same-origin main-frame navigation after the click.
@@ -305,10 +310,13 @@ export class ResponseCapture {
   private async read(id: string, meta: CaptureMeta) {
     let stream: string | undefined;
     let bytes = 0;
+    const current: { id: string; stream?: string } = { id };
+    this.streaming = current;
     try {
       const sink = this.options.sink(meta);
       ({ stream } = await this.options.raw('Fetch.takeResponseBodyAsStream', { requestId: id }));
       if (typeof stream !== 'string') throw new Error('no stream');
+      current.stream = stream;
       while (true) {
         if (this.ambiguous || this.stopping) throw new Error('aborted');
         const chunk = await this.options.raw('IO.read', {
@@ -328,6 +336,7 @@ export class ResponseCapture {
     } catch (error) {
       this.failed ??= error;
     } finally {
+      if (this.streaming === current) this.streaming = undefined;
       if (stream) await this.options.raw('IO.close', { handle: stream }).catch(() => {});
       // Never let the browser save it; the page stays where it was.
       await this.abort(id).catch(() => {});
@@ -342,7 +351,23 @@ export class ResponseCapture {
 
   async stop() {
     this.stopping = true;
-    await this.reading?.catch(() => {});
+    // A stalled server leaves IO.read pending, and the reader closes its stream
+    // only after that read returns. Close the stream and fail the request first,
+    // but do not rely on that to end the read (Chrome 146 does not); wait for
+    // the reader at most STOP_READ_MS, then go on.
+    const streaming = this.streaming;
+    if (streaming) {
+      if (streaming.stream)
+        await this.options.raw('IO.close', { handle: streaming.stream }).catch(() => {});
+      await this.abort(streaming.id).catch(() => {});
+    }
+    if (this.reading) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.reading.catch(() => {}),
+        new Promise<void>((resolve) => (timer = setTimeout(resolve, STOP_READ_MS))),
+      ]).finally(() => clearTimeout(timer));
+    }
     await this.queue.catch(() => {});
     for (const id of [...this.pending]) await this.abort(id).catch(() => {});
     if (this.enabled) await this.options.raw('Fetch.disable').catch(() => {});
@@ -386,6 +411,8 @@ export class UploadSink implements ChunkSink {
   private tail = '';
   private finished = false;
   bytes = 0;
+  /** When the last chunk reached Remote; a stalled stream is ended by the caller. */
+  progressAt = Date.now();
   constructor(
     begin: () => Promise<Upload>,
     private reject: (text: string) => boolean,
@@ -402,6 +429,7 @@ export class UploadSink implements ChunkSink {
     this.tail = text.slice(-SCAN_OVERLAP);
     this.bytes += bytes.byteLength;
     await (await this.upload).write(bytes);
+    this.progressAt = Date.now();
   }
   async finish() {
     this.finished = true;

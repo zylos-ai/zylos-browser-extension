@@ -1,7 +1,7 @@
 // Used only on the observed element. Link mode runs in a fresh isolated world.
 // Button mode observes a page-generated Blob (even if immediately revoked).
 // Never read a disk path, a previous download or an agent-supplied URL.
-async function prepareExport(mode, limit, origin, href, retarget) {
+async function prepareExport(mode, limit, origin, href, retarget, budgetMs) {
   if (!this.isConnected || window !== top || location.origin !== origin) return null;
   let file, url, name, restore, closed, status, adopt;
   // Set when a new-tab submission or link of this click was kept in this tab.
@@ -51,59 +51,81 @@ async function prepareExport(mode, limit, origin, href, retarget) {
     // exact Blob. Never follow redirects or replay a site's original export.
     // A redirect is reported (opaque, target unread) so button mode can be used:
     // it captures the browser's own redirect chain with the final URL checked.
-    const response = await fetch(source.href, {
-      mode: 'same-origin',
-      credentials: 'same-origin',
-      redirect: 'manual',
-      // Larger files (chunk-capable relay) get a longer transfer window.
-      signal: AbortSignal.timeout(limit > 8 << 20 ? 120000 : 15000),
-    });
-    // Report only the name and size of an oversized file. Nothing is saved.
-    if (response.type === 'opaqueredirect') return JSON.stringify({ redirected: true });
-    const tooLarge = (bytes) => JSON.stringify({ tooLarge: bytes, name: needsName ? null : name });
-    const declared = Number(response.headers.get('content-length'));
-    if (!response.body || response.status !== 200 || response.redirected || declared > limit) {
-      await response.body?.cancel();
-      return response.status === 200 && !response.redirected && declared > limit
-        ? tooLarge(declared)
-        : null;
-    }
-    if (needsName) {
-      // Only one attachment filename is accepted. Reject competing names,
-      // invalid escapes and paths before saving.
-      const header = response.headers.get('content-disposition') || '';
-      const match =
-        /^attachment\s*;\s*filename(?:\s*=\s*(?:"([^"\\]+)"|([\w.-]+))|\*\s*=\s*UTF-8''([\w.%~-]+))$/i.exec(
-          header,
-        );
-      try {
-        name = match?.[3] ? decodeURIComponent(match[3]) : match?.[1] || match?.[2];
-      } catch {
-        name = null;
+    // Small files keep a fixed 15 s window. With a chunk-capable relay a
+    // large file streams while bytes arrive: 120 s for the response to start,
+    // then abort after 60 s without bytes. `budgetMs` (the command's remaining
+    // time) bounds the whole transfer, so the page never keeps downloading
+    // after the command has ended. Every exit clears both timers.
+    const large = limit > 8 << 20;
+    const controller = new AbortController();
+    const total = Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : large ? 900000 : 15000;
+    let idle;
+    const touch = (ms) => {
+      clearTimeout(idle);
+      idle = setTimeout(() => controller.abort(), ms);
+    };
+    const whole = setTimeout(() => controller.abort(), large ? total : Math.min(15000, total));
+    if (large) touch(120000);
+    try {
+      const response = await fetch(source.href, {
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (large) touch(60000);
+      // Report only the name and size of an oversized file. Nothing is saved.
+      if (response.type === 'opaqueredirect') return JSON.stringify({ redirected: true });
+      const tooLarge = (bytes) =>
+        JSON.stringify({ tooLarge: bytes, name: needsName ? null : name });
+      const declared = Number(response.headers.get('content-length'));
+      if (!response.body || response.status !== 200 || response.redirected || declared > limit) {
+        await response.body?.cancel();
+        return response.status === 200 && !response.redirected && declared > limit
+          ? tooLarge(declared)
+          : null;
       }
-      if (!name || !safeName.test(name)) {
-        await response.body.cancel();
-        return null;
+      if (needsName) {
+        // Only one attachment filename is accepted. Reject competing names,
+        // invalid escapes and paths before saving.
+        const header = response.headers.get('content-disposition') || '';
+        const match =
+          /^attachment\s*;\s*filename(?:\s*=\s*(?:"([^"\\]+)"|([\w.-]+))|\*\s*=\s*UTF-8''([\w.%~-]+))$/i.exec(
+            header,
+          );
+        try {
+          name = match?.[3] ? decodeURIComponent(match[3]) : match?.[1] || match?.[2];
+        } catch {
+          name = null;
+        }
+        if (!name || !safeName.test(name)) {
+          await response.body.cancel();
+          return null;
+        }
       }
-    }
-    const reader = response.body.getReader();
-    const parts = [];
-    let size = 0;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        return JSON.stringify({ tooLarge: size, name });
+      const reader = response.body.getReader();
+      const parts = [];
+      let size = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (large) touch(60000);
+        size += value.byteLength;
+        if (size > limit) {
+          await reader.cancel();
+          return JSON.stringify({ tooLarge: size, name });
+        }
+        parts.push(value);
       }
-      parts.push(value);
+      if (!size || !unchanged()) return null;
+      const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      // Any type is accepted; the extension derives the shared MIME type.
+      file = new Blob(parts, { type: type || '' });
+      url = URL.createObjectURL(file);
+    } finally {
+      clearTimeout(idle);
+      clearTimeout(whole);
     }
-    if (!size || !unchanged()) return null;
-    const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-    // Any type is accepted; the extension derives the shared MIME type.
-    file = new Blob(parts, { type: type || '' });
-    url = URL.createObjectURL(file);
   } else {
     // Bind to one trusted click on this element. From that click until the
     // first page-triggered download (or the window ends), observe Blobs the page
@@ -339,13 +361,17 @@ async function prepareExport(mode, limit, origin, href, retarget) {
       return url;
     };
   }
-  const timeout = setTimeout(discard, mode === 'link' && limit <= 8 << 20 ? 30000 : 160000);
+  let timeout = setTimeout(discard, mode === 'link' && limit <= 8 << 20 ? 30000 : 160000);
   return async function (op, offset) {
     if (closed) return null;
     if (op === 'status') return status ? status() : null;
     if (op === 'retargeted') return retargeted;
     // One bounded chunk of the observed file, Base64. The caller assembles.
     if (op === 'chunk') {
+      // A large file is read in many chunks: while the extension keeps reading,
+      // keep the file; discard it 60 s after the last read.
+      clearTimeout(timeout);
+      timeout = setTimeout(discard, 60000);
       // Link mode has no status; its file exists only after a complete fetch.
       if (
         !file ||

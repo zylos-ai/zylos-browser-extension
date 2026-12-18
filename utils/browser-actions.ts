@@ -1,5 +1,6 @@
 // Guarded local browser actions used only by the extension-owned loop.
 import { actionParams, commandSchema, type Command } from './commands';
+import { DOWNLOAD_OPERATION_MS } from './tool-catalog';
 import { recordDiagnostic } from './diagnostics';
 import { assertSiteAction, recordSiteAccess, SiteAccessDenied } from './site-access';
 import {
@@ -236,8 +237,9 @@ export const OPERATION_TIMEOUT_MS: Partial<Record<string, number | null>> = {
   snapshot: 60_000,
   'wait-for-page': 60_000,
   'read-page': 30_000,
-  // A button export may wait for a slow server response (see NETWORK_WAIT_MS).
-  'download-file': 180_000,
+  // A button export may wait for a slow server response (see NETWORK_WAIT_MS),
+  // and a large file streams for as long as bytes keep arriving (STALL_MS).
+  'download-file': DOWNLOAD_OPERATION_MS,
   ...Object.fromEntries(UNTIMED_METHODS.map((method) => [method, null])),
 };
 const DEFAULT_OPERATION_TIMEOUT_MS = 60_000;

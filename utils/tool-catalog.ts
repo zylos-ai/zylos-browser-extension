@@ -19,6 +19,12 @@ export const UNTIMED_METHODS: readonly string[] = [
   'inspect-recovery-frames',
   'use-current-tab',
 ];
+/**
+ * Budget of one download-file action. Large files stream for as long as bytes
+ * keep arriving (task-download STALL_MS), so this is only the outer ceiling.
+ * The relay mirrors it in its round watchdog (src/lib/agent-exchange.js).
+ */
+export const DOWNLOAD_OPERATION_MS = 900_000;
 /** Bounds for an Agent's per-action timeoutMs override. */
 export const ACTION_TIMEOUT_MIN_MS = 1_000;
 export const ACTION_TIMEOUT_MAX_MS = 300_000;
@@ -162,7 +168,7 @@ export const toolHelp = {
   },
   'download-file': {
     description:
-      'Save and share one owner-requested file download of any type from the current main frame. Limit: the Remote-advertised maximum (default 128 MiB) with chunked-upload Remotes, otherwise 5,250,000 bytes (about 5 MiB). Run alone.',
+      'Save and share one owner-requested file download of any type from the current main frame. Limit: the Remote-advertised maximum (default 500 MiB) with chunked-upload Remotes, otherwise 5,250,000 bytes (about 5 MiB). Run alone.',
     constraints: [
       'One attempt per task. No separate download permission is needed. Only use a fresh visible ref on an interactive site. Never use for credentials or unrelated files.',
       'Use mode link for a direct same-origin download link (one GET without redirects; a redirecting link fails with DOWNLOAD_REDIRECTED, then use button on the same control), or button for a control that submits a form, navigates to an attachment (including a redirect chain it starts that ends on a download host) or creates a Blob. Do not click separately.',

@@ -4,6 +4,13 @@
 
 ### Added
 
+- Large task downloads (OPENM-1133): a download continues while bytes keep
+  arriving and ends after 60 s without data (120 s for a link's response to
+  start), within a 15-minute `download-file` budget. Verified with 500 MiB
+  files. Binary file content keeps the credential check, but `key=value` and
+  `Bearer` forms count only with a token-length value. **Upgrade together with
+  zylos-browser-remote's matching release**: with an older Remote, downloads
+  over ~4 minutes are cancelled and files over 128 MiB are refused.
 - Share one requested file download (any type) with the Agent during a panel or
   authorized Agent-started task without an extra prompt (OPENM-1133). Supported exports are
   same-origin direct links and buttons that create a Blob during the click.
@@ -12,7 +19,7 @@
   Chrome keeps the download and Remote provides a task-scoped file.
   Remotes with chunked uploads (`upload-chunks-v1`) receive network captures,
   page-built Blob exports and link downloads as a bounded stream, up to the
-  Remote-advertised maximum (default 128 MiB); older Remotes keep the
+  Remote-advertised maximum (default 500 MiB); older Remotes keep the
   single-message limit of about 5 MiB.
 - Button-mode downloads also accept an attachment at the end of a redirect
   chain started by the click's same-origin main-frame request, even on another
