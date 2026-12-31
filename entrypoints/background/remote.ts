@@ -1125,9 +1125,11 @@ export function startRemoteBackground() {
                           ? 'allowed-site'
                           : decided === 'invalidated'
                             ? undefined
-                            : decided === 'expired'
-                              ? 'unanswered'
-                              : 'declined';
+                            : decided === 'navigated'
+                              ? 'page-changed'
+                              : decided === 'expired'
+                                ? 'unanswered'
+                                : 'declined';
                     if (status)
                       loop.noteForAgent(
                         taskId,
@@ -2458,8 +2460,9 @@ export function startRemoteBackground() {
       return false;
     void (async () => {
       await boot;
-      const pending = sensitiveAuth.pending(id);
-      // The bar lives in the task page's top frame; anything else is not the owner's bar.
+      // Verify id, token and tab before anything is granted (#79 R2-1). The bar
+      // lives in the task page's top frame; anything else is not the owner's bar.
+      const pending = sensitiveAuth.verify(id, nonce, tabId);
       if (!pending || originOf(sender.url ?? '') !== pending.sourceOrigin) return;
       if (decision === 'site' && !pending.mismatch && pending.target.kind !== 'irreversible') {
         // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
@@ -2568,7 +2571,11 @@ export function startRemoteBackground() {
           // Widening only: the running task continues and the Agent can retry.
           await grantSiteCredential(m.origin, m.durationMinutes, check);
           const asked = state.siteAccessSuggestion;
-          if (asked?.sensitive && sameCurrentSite(asked.target, m.target))
+          // A pending in-page card for this origin is answered too: the waiting
+          // task gets exactly one note, from the card's waiter (#79 R2-2).
+          if (sensitiveAuth.settleFromSidebar(m.origin, 'site'))
+            state.siteAccessSuggestion = undefined;
+          else if (asked?.sensitive && sameCurrentSite(asked.target, m.target))
             loop.noteForAgent(loop.taskId, credentialNote('allowed', m.origin, m.durationMinutes));
           clearPageContexts();
           publish();
@@ -2598,10 +2605,9 @@ export function startRemoteBackground() {
           const asked = state.siteAccessSuggestion;
           if (asked?.sensitive && sameCurrentSite(asked.target, m.target)) {
             state.siteAccessSuggestion = undefined;
-            loop.noteForAgent(
-              loop.taskId,
-              credentialNote('declined', asked.credentialOrigin ?? asked.target.origin),
-            );
+            const origin = asked.credentialOrigin ?? asked.target.origin;
+            if (!sensitiveAuth.settleFromSidebar(origin, 'deny'))
+              loop.noteForAgent(loop.taskId, credentialNote('declined', origin));
           }
           publish();
           return snapshot();

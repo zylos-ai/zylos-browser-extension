@@ -3146,12 +3146,13 @@ try {
     await shot('e2e68-default');
     const ref = async () =>
       (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
-    const denied = await action('fill', { ref: await ref(), text: 'e2e-secret-68' });
-    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
-    // The Agent learns the owner is being asked, in the same execution results.
-    const asked = denied.results.find((result) => result.method === 'owner-permission');
-    console.log('E2E68 Agent told about the prompt:', asked?.status, asked?.origin);
-    assert.equal(asked?.status, 'requested', JSON.stringify(denied.results));
+    // #79: the refused fill now shows an in-page card and the round waits for the
+    // owner's answer, so the sidebar prompt is answered while the round is open.
+    await decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: await ref(), text: 'e2e-secret-68' } }],
+    });
+    await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
     const suggestion = (await panelState()).siteAccessSuggestion;
     assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
     assert.equal(suggestion?.credentialOrigin, undefined, JSON.stringify(suggestion));
@@ -3165,6 +3166,15 @@ try {
     await shot('e2e68-prompt');
     await previewPanel(`[...document.querySelectorAll('.current-site-credential-request button')]
       .find((b) => /^(Allow 1 day|允许 1 天)$/.test(b.textContent.trim())).click()`);
+    // The sidebar answer settles the in-page card: the round returns at once with
+    // the refusal and exactly one owner note (#79 R2-2).
+    request = await nextRound(request);
+    const denied = request.request.execution;
+    assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    const notes = denied.results.filter((result) => result.method === 'owner-permission');
+    console.log('E2E68 Agent told the owner answer:', JSON.stringify(notes.map((n) => n.status)));
+    assert.equal(notes.length, 1, JSON.stringify(denied.results));
+    assert.equal(notes[0].status, 'allowed-site', JSON.stringify(denied.results));
     await eventually(
       async () => ((await panelState()).siteAccess?.credentials ?? []).length > 0,
       8000,

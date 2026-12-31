@@ -114,7 +114,8 @@ export function createSensitiveAuth(
   const audit: AuditEntry[] = [];
   let listener = options.onChange;
   // Callers waiting for the owner's answer to a request (#79 R1-3).
-  type Outcome = AuthDecision | 'expired' | 'invalidated' | 'refused';
+  // 'navigated': the page changed before an answer (the owner may have done the step).
+  type Outcome = AuthDecision | 'expired' | 'invalidated' | 'navigated' | 'refused';
   const waiters = new Map<string, (outcome: Outcome) => void>();
   const settle = (id: string, outcome: Outcome) => {
     const resolve = waiters.get(id);
@@ -228,6 +229,39 @@ export function createSensitiveAuth(
       return result;
     },
 
+    /** The pending request for a bar message, only if id, token and tab all match. */
+    verify(id: string, nonce: string, tabId: number): AuthRequest | undefined {
+      sweep();
+      const request = pending.get(id);
+      return request && request.nonce === nonce && request.target.tabId === tabId
+        ? request
+        : undefined;
+    },
+
+    /**
+     * The owner answered in the sidebar instead (#79 R2-2): settle the pending
+     * OTP/password request for that origin with one outcome and drop its card.
+     * Returns whether a request was settled. `site` creates no element grant; the
+     * caller stored the sidebar's credential rule.
+     */
+    settleFromSidebar(origin: string, decision: 'site' | 'deny'): boolean {
+      sweep();
+      for (const [id, request] of pending) {
+        if (request.targetOrigin !== origin || request.target.kind === 'irreversible') continue;
+        pending.delete(id);
+        log({
+          action: decision === 'site' ? 'allow-site' : 'deny',
+          origin,
+          kind: request.target.kind,
+          reason: 'sidebar',
+        });
+        settle(id, decision);
+        listener?.({ type: 'cleared', tabId: request.target.tabId, reason: 'sidebar' });
+        return true;
+      }
+      return false;
+    },
+
     /** Resolves with the owner's answer, or why there is none. */
     wait(id: string): Promise<Outcome> {
       if (!pending.has(id)) return Promise.resolve('invalidated');
@@ -275,7 +309,7 @@ export function createSensitiveAuth(
       for (const [id, request] of pending)
         if (request.target.tabId === tabId) {
           pending.delete(id);
-          settle(id, 'invalidated');
+          settle(id, reason === 'navigation' ? 'navigated' : 'invalidated');
           changed = true;
           log({
             action: 'invalidate',

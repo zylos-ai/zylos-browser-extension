@@ -51,8 +51,8 @@ export function renderSensitiveBar(spec: BarSpec) {
     'background:transparent!important;z-index:2147483647!important;';
   host.style.cssText = HOST_STYLE;
   host.popover = 'manual';
-  // Left out of the Agent's accessibility snapshot (#79 R1-1).
-  host.setAttribute('aria-hidden', 'true');
+  // Not aria-hidden (#79 R2-8): screen readers reach it. The Agent may see it in a
+  // snapshot, but the extension refuses all Agent input to the tab meanwhile.
   const root = host.attachShadow({ mode: 'closed' });
   const danger = spec.mode === 'mismatch';
   const accent = danger ? '#dc2626' : spec.mode === 'irreversible' ? '#d97706' : '#2563eb';
@@ -64,6 +64,8 @@ export function renderSensitiveBar(spec: BarSpec) {
       border-left:3px solid ${accent};border-radius:8px;padding:8px 10px;
       box-shadow:0 4px 14px rgba(0,0,0,.12);pointer-events:auto}
     .q{display:flex;gap:6px;align-items:flex-start;font-weight:600;color:${danger ? '#b91c1c' : '#111827'}}
+    .q span:last-child{min-width:0;overflow-wrap:anywhere}
+    dd{overflow-wrap:anywhere}
     .icon{flex:none;width:16px;height:16px;border-radius:50%;background:${accent};color:#fff;
       font-size:11px;line-height:16px;text-align:center;font-weight:700}
     .row{display:flex;gap:6px;align-items:center;margin-top:7px;flex-wrap:wrap}
@@ -128,9 +130,26 @@ export function renderSensitiveBar(spec: BarSpec) {
     },
     { trackVisibility: true, delay: 100, threshold: [1] } as IntersectionObserverInit,
   );
-  const mutations = new MutationObserver(() => {
+  // A tampered or removed card cannot be answered: end the request at once
+  // (a denial, the safe direction) instead of holding the task (#79 R2-7).
+  const report = (decision: string) => {
+    try {
+      void chrome.runtime
+        .sendMessage({ type: spec.messageType, id: spec.id, nonce: spec.nonce, decision })
+        .catch(() => {});
+    } catch {
+      /* Extension context gone: nothing was allowed. */
+    }
+  };
+  const mutations = new MutationObserver((records) => {
+    const hit = records.some((r) => r.type === 'attributes') || !host.isConnected;
+    if (tampered || !hit) return;
     tampered = true;
+    done();
+    report('deny');
   });
+  // Clicks need a pointerdown on the same button after the card armed (#79 R2-5).
+  let press: { button: Element; at: number } | null = null;
   const done = () => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
@@ -142,31 +161,40 @@ export function renderSensitiveBar(spec: BarSpec) {
     host.remove();
   };
   scope.__zylosSensitiveCard = done;
+  const armed = () => !!visibleSince && performance.now() - visibleSince >= ARM_MS;
   const accepted = (event: Event) => {
     // Pages cannot synthesize a trusted click; the Agent's input is paused by the
     // extension while this card is pending, so a trusted click is the user's.
     if (!event.isTrusted || tampered || !host.isConnected) return false;
-    if (!visibleSince || performance.now() - visibleSince < ARM_MS) return false;
     if (host.style.cssText !== hostStyle || !host.matches(':popover-open')) return false;
+    const target = event.currentTarget as Element;
+    if (!armed()) {
+      // A click that arrives too early restarts the timer: a user already
+      // clicking at this spot when the card appears cannot approve it.
+      if (visibleSince) visibleSince = performance.now();
+      return false;
+    }
+    // Keyboard activation (Enter/Space on the focused button) has no pointer.
+    if ((event as MouseEvent).detail === 0 && !press) return root.activeElement === target;
+    if (!press || press.button !== target || press.at < visibleSince + ARM_MS) return false;
     const { clientX: x, clientY: y } = event as MouseEvent;
     const r = card.getBoundingClientRect();
     if (!(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
     return document.elementFromPoint(x, y) === host;
   };
   const choose = (decision: string) => (event: Event) => {
-    if (!accepted(event)) return;
+    const ok = accepted(event);
+    press = null;
+    if (!ok) return;
     done();
-    try {
-      void chrome.runtime
-        .sendMessage({ type: spec.messageType, id: spec.id, nonce: spec.nonce, decision })
-        .catch(() => {});
-    } catch {
-      /* Extension context gone: nothing was allowed. */
-    }
+    report(decision);
   };
   const button = (label: string, cls: string, onClick: (event: Event) => void) => {
     const b = el('button', cls, label) as HTMLButtonElement;
     b.type = 'button';
+    b.addEventListener('pointerdown', (event) => {
+      press = event.isTrusted ? { button: b, at: performance.now() } : null;
+    });
     b.addEventListener('click', onClick);
     row.append(b);
     return b;
@@ -187,13 +215,27 @@ export function renderSensitiveBar(spec: BarSpec) {
     more.textContent = `${spec.text.details} ${details.hidden ? '▾' : '▴'}`;
     schedule();
   });
+  card.setAttribute('aria-label', spec.text.question);
   card.append(q, row, details);
   root.append(style, highlight, card);
-  (document.body || document.documentElement).append(host);
+  // A modal <dialog> makes everything outside it inert; live inside the topmost
+  // one so the card stays clickable (#79 R2-3).
+  const modal = [...document.querySelectorAll('dialog[open]')]
+    .filter((d) => {
+      try {
+        return d.matches(':modal');
+      } catch {
+        return false;
+      }
+    })
+    .pop();
+  const parent = modal ?? document.body ?? document.documentElement;
+  parent.append(host);
   host.showPopover();
   const hostStyle = host.style.cssText;
   observer.observe(card);
   mutations.observe(host, { attributes: true });
+  mutations.observe(parent, { childList: true });
 
   // Anchor: track the live element at the anchor point when it is still there.
   const a = spec.anchor;
@@ -302,7 +344,16 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
     text: {
       question:
         mode === 'mismatch'
-          ? t('sensitiveCardMismatch', { host, source: hostOf(request.sourceOrigin) || '-' })
+          ? t('sensitiveCardMismatch', {
+              host,
+              source: hostOf(request.sourceOrigin) || '-',
+              action:
+                kind === 'irreversible'
+                  ? t('sensitiveBarContentClickLabel', { label })
+                  : kind === 'otp'
+                    ? t('sensitiveActionOtp')
+                    : t('sensitiveActionPassword'),
+            })
           : kind === 'irreversible'
             ? t('sensitiveCardAskClick', { label, host })
             : kind === 'otp'
@@ -350,11 +401,13 @@ export async function showSensitiveBar(tabId: number, spec: BarSpec): Promise<bo
 }
 
 export async function hideSensitiveBar(tabId: number) {
-  await chrome.scripting
-    .executeScript({
+  try {
+    await chrome.scripting.executeScript({
       target: { tabId, frameIds: [0] },
       world: 'ISOLATED',
       func: removeSensitiveBar,
-    })
-    .catch(() => {});
+    });
+  } catch {
+    /* Tab gone or no access: the card's own timeout removes it. */
+  }
 }

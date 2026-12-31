@@ -186,7 +186,10 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  // Card state is module-wide: never let one test's card or grant leak into the next.
+  (chrome as any).scripting ??= { executeScript: async () => [] };
+  (await import('../../utils/sensitive-auth')).sensitiveAuth.invalidateAll('test-reset');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -2244,7 +2247,20 @@ describe('decision transport background', () => {
       tab: { id: 7 },
       url: 'https://example.com/login',
     };
-    // A message with the wrong nonce, or from another frame, decides nothing.
+    // A message with the wrong nonce, another tab or another frame decides
+    // nothing, and a "site" answer grants nothing before it is verified (R2-1).
+    for (const [nonce, from] of [
+      ['x', sender],
+      [spec.nonce, { ...sender, tab: { id: 8 } }],
+      [spec.nonce, { ...sender, frameId: 3 }],
+    ] as const)
+      bar(
+        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce, decision: 'site' },
+        from,
+        () => {},
+      );
+    await flush();
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
     bar(
       { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: 'x', decision: 'once' },
       sender,
@@ -2270,6 +2286,47 @@ describe('decision transport background', () => {
     );
     expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-once' }]);
     expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
+  });
+
+  it('a sidebar answer settles a pending card with exactly one note (#79 R2-2)', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      {
+        target: {
+          tabId: 7,
+          pageUrl: 'https://example.com/login',
+          frameUrl: 'https://example.com/login',
+          backendNodeId: 5,
+          kind: 'password',
+        },
+        label: 'Password',
+      },
+    );
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    expect(suggestion).toMatchObject({ sensitive: true });
+    const granted = await ask({
+      type: 'remote-site-credential-grant',
+      target: suggestion.target,
+      origin: suggestion.target.origin,
+      durationMinutes: 60,
+    });
+    expect(granted.ok).toBe(true);
+    await flush();
+    await flush();
+    // The round no longer waits two minutes; the card is removed.
+    const answered = ws.last('agent-request')! as any;
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before + 1);
+    const owner = (answered.execution.results as any[]).filter(
+      (r) => r.method === 'owner-permission',
+    );
+    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-site' }]);
+    expect(executeScript).toHaveBeenCalledTimes(2);
   });
 
   it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {

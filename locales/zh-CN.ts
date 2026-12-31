@@ -575,7 +575,7 @@ export default {
   sensitiveCardAskOtp: '允许 Zylos 在 {host} 填入验证码？',
   sensitiveCardAskPassword: '允许 Zylos 在 {host} 填入密码？',
   sensitiveCardAskClick: '允许 Zylos 在 {host} 点击“{label}”？',
-  sensitiveCardMismatch: '{host} 与当前页面 {source} 不是同一站点，默认阻断',
+  sensitiveCardMismatch: '{action}：{host} 与当前页面 {source} 不是同一站点，默认阻断',
   sensitiveBarSource: '来源站点',
   sensitiveBarTarget: '目标站点',
   sensitiveBarInput: '目标',
@@ -593,4 +593,6 @@ export default {
   sensitiveBarHintMismatch:
     '该输入框或按钮属于与任务页面不同的站点，可能是钓鱼。除非你允许这一次操作，否则不会输入或点击任何内容。',
   sensitiveCardAllowAnyway: '仍允许一次',
+  sensitiveActionOtp: '填入验证码',
+  sensitiveActionPassword: '填入密码',
 };

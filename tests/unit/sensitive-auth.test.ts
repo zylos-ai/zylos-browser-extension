@@ -118,7 +118,8 @@ describe('sensitive-auth state machine', () => {
     // A wrong-tab answer is not an answer; still pending.
     expect(m.hasPending(7)).toBe(true);
     m.invalidateTab(7, 'navigation');
-    await expect(refused).resolves.toBe('invalidated');
+    // Navigation is reported as such, so the Agent can take a fresh look (R2-9).
+    await expect(refused).resolves.toBe('navigated');
     await expect(m.wait('missing')).resolves.toBe('invalidated');
   });
 
@@ -434,7 +435,8 @@ describe('confirmation bar', () => {
       const host = document.body.lastElementChild as HTMLElement;
       expect(showPopover).toHaveBeenCalled();
       expect(host.id).toBe('');
-      expect(host.getAttribute('aria-hidden')).toBe('true');
+      // Reachable by screen readers (R2-8); Agent input is refused separately.
+      expect(host.hasAttribute('aria-hidden')).toBe(false);
       expect(host.shadowRoot).toBeNull();
       expect(host.style.cssText).toContain('opacity: 1 !important');
       report?.([{ isVisible: true }]);
@@ -443,6 +445,45 @@ describe('confirmation bar', () => {
       expect(document.body.textContent).not.toContain('Verification');
       bar.removeSensitiveBar();
       expect(host.isConnected).toBe(false);
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      delete (HTMLElement.prototype as any).showPopover;
+    }
+  });
+
+  test('a tampered or removed card ends the request as a denial (R2-7)', async () => {
+    const sendMessage = vi.fn(async (_: unknown) => {});
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    (HTMLElement.prototype as any).showPopover = vi.fn();
+    try {
+      for (const attack of [
+        (host: HTMLElement) => host.setAttribute('style', 'opacity:0'),
+        (host: HTMLElement) => host.remove(),
+      ]) {
+        sendMessage.mockClear();
+        const spec = bar.barSpec(request(), 'en');
+        spec.expiresAt = Date.now() + 60_000;
+        expect(bar.renderSensitiveBar(spec)).toBe(true);
+        const host = document.body.lastElementChild as HTMLElement;
+        // Unrelated page changes do not count.
+        document.body.prepend(document.createElement('span'));
+        await new Promise((r) => setTimeout(r, 0));
+        expect(sendMessage).not.toHaveBeenCalled();
+        attack(host);
+        await new Promise((r) => setTimeout(r, 0));
+        expect(sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'req', nonce: 'n', decision: 'deny' }),
+        );
+        expect(host.isConnected).toBe(false);
+        document.body.replaceChildren();
+      }
     } finally {
       delete (HTMLElement.prototype as any).showPopover;
     }

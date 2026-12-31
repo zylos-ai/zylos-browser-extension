@@ -12,12 +12,15 @@
   value-free summary are under "Details". The running task waits for the answer
   (up to 2 minutes) and the Agent receives it in the same round, so no
   "continue" is needed. While the card is pending, the extension sends no Agent
-  input to that tab, and the card is hidden from the Agent's snapshot. A
-  decision counts only for a real click on the card after it has been fully
-  visible for 600 ms (top-layer popover, IntersectionObserver v2 visibility,
-  tamper and hit-test checks). A one-time grant covers only that element on
+  input to that tab. A decision counts only for a real press and click on the
+  same card button, or Enter/Space on it, after the card has been fully visible
+  for 600 ms; an early click restarts that wait (top-layer popover,
+  IntersectionObserver v2 visibility and hit-test checks). The card works over
+  a modal dialog; if the page tampers with or removes it, the request ends as a
+  denial. Answering the sidebar prompt instead also answers the card. A one-time grant covers only that element on
   that page and is spent by one action; deny, timeout, navigation, a different
-  element or the end of the task put it back to blocked. A field or button
+  element or the end of the task put it back to blocked; after a navigation the
+  Agent is told to take a fresh look. A field or button
   from a different site than the task page gets a red card, blocked by default,
   with only an explicit "Allow once anyway". Clicks on buttons and links whose
   label looks like registration, ordering, payment or agreeing to terms need

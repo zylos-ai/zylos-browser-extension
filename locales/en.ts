@@ -620,7 +620,8 @@ export default {
   sensitiveCardAskOtp: 'Allow Zylos to enter the one-time code on {host}?',
   sensitiveCardAskPassword: 'Allow Zylos to enter the password on {host}?',
   sensitiveCardAskClick: 'Allow Zylos on {host} to click "{label}"?',
-  sensitiveCardMismatch: '{host} is not the site of this page ({source}). Blocked by default.',
+  sensitiveCardMismatch:
+    '{action} on {host}, which is not the site of this page ({source}). Blocked by default.',
   sensitiveBarSource: 'Source site',
   sensitiveBarTarget: 'Target site',
   sensitiveBarInput: 'Target',
@@ -638,4 +639,6 @@ export default {
   sensitiveBarHintMismatch:
     'The field or button belongs to a different site than the page the task is on, which can be phishing. Nothing is entered or clicked unless you allow this one action.',
   sensitiveCardAllowAnyway: 'Allow once anyway',
+  sensitiveActionOtp: 'Enter the one-time code',
+  sensitiveActionPassword: 'Enter the password',
 } satisfies Record<keyof typeof zh, string>;
