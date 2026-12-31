@@ -333,9 +333,22 @@ describe('confirmation bar', () => {
         input: 'Verification code',
       });
       expect(spec.text.once).toBeTruthy();
-      expect(spec.text.site).toMatch(/60/);
+      expect(spec.text.hint).toMatch(/60/);
+      expect(spec.text.question).toMatch(/Zylos/);
     }
-    expect(bar.barSpec(request({ mismatch: true }), 'en').mode).toBe('mismatch');
+    const mismatch = bar.barSpec(
+      request({ mismatch: true, targetOrigin: 'https://evil.example' }),
+      'zh-CN',
+    );
+    expect(mismatch.mode).toBe('mismatch');
+    expect(mismatch.text.question).toContain('evil.example');
+    expect(mismatch.text.question).toContain('已阻断');
+    expect(bar.barSpec(request(), 'en', { x: 1, y: 2, width: 3, height: 4 }).anchor).toEqual({
+      x: 1,
+      y: 2,
+      width: 3,
+      height: 4,
+    });
     expect(bar.barSpec(request({ target: target({ kind: 'irreversible' }) }), 'en').mode).toBe(
       'irreversible',
     );

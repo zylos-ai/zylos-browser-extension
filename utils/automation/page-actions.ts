@@ -63,7 +63,17 @@ function fail(code: string, message = code): never {
 // only that refusal may suggest a credential grant to the owner. A focus-chain
 // refusal (keypress, Tab) can name any frame that grabbed focus.
 // `confirm` (#79) carries the value-free binding for the in-page confirmation bar.
-export type SensitiveConfirm = { target: AuthTarget; label: string };
+export type AnchorRect = { x: number; y: number; width: number; height: number };
+export type SensitiveConfirm = { target: AuthTarget; label: string; rect?: AnchorRect };
+// Only a top-frame element's document rect can anchor the card; others use the corner.
+const anchorOf = (element: Element, state: any): AnchorRect | undefined => {
+  const r = state?.rect;
+  return !element.frame.parentId &&
+    r &&
+    [r.x, r.y, r.width, r.height].every((v: unknown) => typeof v === 'number' && isFinite(v))
+    ? { x: r.x, y: r.y, width: r.width, height: r.height }
+    : undefined;
+};
 function failSensitive(
   frameUrl: string | undefined,
   message = 'SENSITIVE_INPUT',
@@ -297,16 +307,16 @@ export class PageActions {
         // drop the grant so nothing carries over to another element (#79).
         if (this.io.tabId !== undefined && sensitiveAuth.hasGrantFor(this.io.tabId, kind))
           sensitiveAuth.invalidateTab(this.io.tabId, 'target-changed');
-        const label = targetField
-          ? await this.call(element, 'inspect')
-              .then((s) => String(s?.label || s?.ariaLabel || s?.title || '').slice(0, 80))
-              .catch(() => '')
-          : '';
+        const state = targetField
+          ? await this.call(element, 'inspect').catch(() => undefined)
+          : undefined;
+        const label = String(state?.label || state?.ariaLabel || state?.title || '').slice(0, 80);
+        const rect = anchorOf(element, state);
         failSensitive(
           element.frame.url,
           message,
           targetField,
-          target ? { target, label } : undefined,
+          target ? { target, label, ...(rect ? { rect } : {}) } : undefined,
         );
       }
       fail('ELEMENT_ERROR', message);
@@ -740,7 +750,8 @@ export class PageActions {
   private async irreversibleGate(target: Target): Promise<AuthTarget | null> {
     if (!target.ref) return null;
     const element = await this.resolve(target.ref);
-    const label = irreversibleLabel(await this.call(element, 'inspect'));
+    const state = await this.call(element, 'inspect');
+    const label = irreversibleLabel(state);
     if (!label) return null;
     const bound = this.authTarget(element, 'irreversible');
     if (bound && sensitiveAuth.allowedOnce(bound)) return bound;
@@ -748,7 +759,13 @@ export class PageActions {
       element.frame.url,
       'SENSITIVE_INPUT: irreversible action requires owner confirmation',
       true,
-      bound ? { target: bound, label } : undefined,
+      bound
+        ? {
+            target: bound,
+            label,
+            ...(anchorOf(element, state) ? { rect: anchorOf(element, state) } : {}),
+          }
+        : undefined,
     );
   }
   async click(target: Target, button = 'left', count = 1, modifiers?: string[]) {

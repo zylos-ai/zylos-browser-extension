@@ -53,6 +53,8 @@ function domAction(action, option, policy) {
         ? (this.labels[0].innerText || this.labels[0].textContent || '').slice(0, 512)
         : undefined,
       inputType: this.tagName === 'INPUT' ? String(this.type || '').toLowerCase() : undefined,
+      // Document coordinates, used to anchor the confirmation card (#79).
+      rect: { x: r.x + view.scrollX, y: r.y + view.scrollY, width: r.width, height: r.height },
       href:
         /^(A|AREA)$/.test(this.tagName) && typeof this.href === 'string' && this.href.length <= 4000
           ? this.href

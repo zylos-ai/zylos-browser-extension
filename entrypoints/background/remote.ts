@@ -1113,7 +1113,7 @@ export function startRemoteBackground() {
                   confirmTasks.set(request.id, taskId);
                   const shown = await showSensitiveBar(
                     page.tabId,
-                    barSpec(request, workerLocale()),
+                    barSpec(request, workerLocale(), confirm.rect),
                   );
                   if (!shown) sensitiveAuth.invalidateTab(page.tabId, 'bar-unavailable');
                   else {
