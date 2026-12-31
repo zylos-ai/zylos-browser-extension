@@ -617,4 +617,23 @@ export default {
   siteAccessNeedsAttention: 'Rules need a reset',
   detailedCapture: 'Capture detailed diagnostics',
   detailedShort: 'Off by default; local only, never shared automatically',
+  sensitiveBarTitle: 'Zylos Browser: confirm sensitive input',
+  sensitiveBarTitleClick: 'Zylos Browser: confirm irreversible action',
+  sensitiveBarTitleMismatch: 'Zylos Browser: blocked, site mismatch',
+  sensitiveBarSource: 'Source site',
+  sensitiveBarTarget: 'Target site',
+  sensitiveBarInput: 'Target',
+  sensitiveBarContent: 'Content',
+  sensitiveBarContentOtp: 'One-time code (value hidden)',
+  sensitiveBarContentPassword: 'Password or key (value hidden)',
+  sensitiveBarContentClick: 'Irreversible click',
+  sensitiveBarContentClickLabel: 'Click "{label}"',
+  sensitiveBarAllowOnce: 'Allow once',
+  sensitiveBarConfirmClick: 'Confirm this click',
+  sensitiveBarAllowSite: 'Allow this site ({minutes} min, revocable)',
+  sensitiveBarDeny: 'Deny',
+  sensitiveBarHint:
+    'Allow once covers only this field or button on this page. Expires in {minutes} min; leaving the page cancels it. Values are never shown or saved.',
+  sensitiveBarHintMismatch:
+    'The field belongs to a different site than the page the task is on. Blocked to prevent phishing; nothing will be entered or clicked.',
 } satisfies Record<keyof typeof zh, string>;

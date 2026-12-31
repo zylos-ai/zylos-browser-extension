@@ -64,3 +64,31 @@ export function credentialNote(
         : `The owner declined password, key and code entry on ${origin}. Do not retry it; ask the owner to type the value themselves and return blocked if you cannot continue without it.`;
   return { method: 'owner-permission', permission: 'credential-entry', status, origin, note };
 }
+
+/**
+ * The owner's answer in the in-page confirmation bar (#79), delivered like
+ * `credentialNote`. Never carries a value; only origin, kind and decision.
+ */
+export function inlineConfirmNote(
+  status: 'requested' | 'blocked' | 'allowed-once' | 'allowed-site' | 'declined',
+  origin: string,
+  kind: 'otp' | 'password' | 'irreversible',
+) {
+  const what =
+    kind === 'irreversible'
+      ? 'this irreversible click'
+      : kind === 'otp'
+        ? 'this one-time code field'
+        : 'this password/key field';
+  const note =
+    status === 'requested'
+      ? `The extension refused ${what} on ${origin} and asked the owner in a confirmation bar on the page. Do not retry until the owner decides; if you return blocked, tell the owner to answer the bar on the page.`
+      : status === 'blocked'
+        ? `The extension blocked ${what} on ${origin}: the field or button belongs to a different site than the task page (possible phishing). Do not retry; return blocked.`
+        : status === 'allowed-once'
+          ? `The owner allowed ${what} on ${origin} once. Retry exactly that ${kind === 'irreversible' ? 'click' : 'field'} once now${kind === 'irreversible' ? '' : ', only with a value the owner gave you for this task; never guess'}. Any other element, page change or delay needs a new confirmation.`
+          : status === 'allowed-site'
+            ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
+            : `The owner declined ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
+  return { method: 'owner-permission', permission: 'inline-confirm', status, origin, note };
+}

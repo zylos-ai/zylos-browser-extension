@@ -2797,6 +2797,7 @@ async function executeInternal(
     refs,
     generation: startGeneration,
     dragData: () => dragData,
+    tabId: lease.id,
     ...(checkpoint
       ? {
           onInputPrepared: (state: unknown, focused = false) => {

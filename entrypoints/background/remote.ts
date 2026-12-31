@@ -200,7 +200,15 @@ import {
   signIn as workspaceSignIn,
   signOut as workspaceSignOut,
 } from '../../utils/workspace/sign-in';
-import { credentialNote } from '../../utils/otp-instructions';
+import { credentialNote, inlineConfirmNote } from '../../utils/otp-instructions';
+import { SITE_GRANT_MINUTES, originOf, sensitiveAuth } from '../../utils/sensitive-auth';
+import {
+  SENSITIVE_BAR_MESSAGE,
+  barSpec,
+  hideSensitiveBar,
+  showSensitiveBar,
+} from '../../utils/sensitive-bar';
+import type { SensitiveConfirm } from '../../utils/automation/page-actions';
 
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
@@ -218,6 +226,8 @@ export function startRemoteBackground() {
   initializeExecutor();
   const preview = new LivePreview();
   const state: RemoteState = { ...initialRemoteState, chat: [] };
+  // In-page confirmation requests (#79) and the task that raised each one.
+  const confirmTasks = new Map<string, string | undefined>();
   // OS/arch/browser version hint for the Agent's connection list and the panel
   // (no permission needed). The navigator part is known at once; getPlatformInfo
   // adds the architecture before the first relay hello in practice.
@@ -1049,10 +1059,13 @@ export function startRemoteBackground() {
               // origin of the refusing frame. Only the owner's click grants it.
               const page =
                 checkedPage ?? (await currentSiteDocument(bound.windowId).catch(() => null));
+              const confirm = (error as { confirm?: SensitiveConfirm }).confirm;
+              const irreversible = confirm?.target.kind === 'irreversible';
               const frameUrl = (error as { frameUrl?: unknown }).frameUrl;
               const frameOrigin = (typeof frameUrl === 'string' && pageUrl(frameUrl)?.origin) || '';
               const fieldUrl = frameOrigin ? (frameUrl as string) : page?.url;
               if (
+                !irreversible &&
                 page &&
                 fieldUrl &&
                 bound.id === page.tabId &&
@@ -1078,6 +1091,43 @@ export function startRemoteBackground() {
                   taskId,
                   credentialNote('requested', frameOrigin || target.origin),
                 );
+              }
+              // In-page confirmation bar (#79) next to the page, bound to this exact
+              // element. If it cannot render, the refusal above stays the answer
+              // (fail-closed) and the sidebar prompt remains the fallback.
+              if (
+                confirm &&
+                page &&
+                bound.id === page.tabId &&
+                bound.url === page.url &&
+                confirm.target.tabId === page.tabId &&
+                siteAccessMode(page.url) !== 'denied'
+              ) {
+                const request = sensitiveAuth.request({
+                  sourceUrl: page.url,
+                  target: confirm.target,
+                  targetLabel: confirm.label,
+                  summary: confirm.label,
+                });
+                if (request) {
+                  confirmTasks.set(request.id, taskId);
+                  const shown = await showSensitiveBar(
+                    page.tabId,
+                    barSpec(request, workerLocale()),
+                  );
+                  if (!shown) sensitiveAuth.invalidateTab(page.tabId, 'bar-unavailable');
+                  else {
+                    setTimeout(() => sensitiveAuth.sweep(), request.expiresAt - Date.now() + 50);
+                    loop.noteForAgent(
+                      taskId,
+                      inlineConfirmNote(
+                        request.mismatch ? 'blocked' : 'requested',
+                        request.targetOrigin,
+                        request.target.kind,
+                      ),
+                    );
+                  }
+                }
               }
             }
             if (
@@ -2339,6 +2389,68 @@ export function startRemoteBackground() {
     )
       throw new Error('ui.error.currentSiteChanged');
   }
+
+  // ------------------------------------------- in-page confirmation bar (#79)
+  sensitiveAuth.setListener(({ tabId }) => void hideSensitiveBar(tabId));
+  const invalidateOnNavigation = (details: { tabId: number; frameId: number }) => {
+    if (details.frameId === 0) sensitiveAuth.invalidateTab(details.tabId, 'navigation');
+  };
+  chrome.webNavigation?.onCommitted?.addListener(invalidateOnNavigation);
+  chrome.webNavigation?.onHistoryStateUpdated?.addListener(invalidateOnNavigation);
+  chrome.tabs?.onRemoved?.addListener((tabId) => sensitiveAuth.invalidateTab(tabId, 'tab-closed'));
+  chrome.runtime.onMessage.addListener((raw, sender) => {
+    const tabId = sender.tab?.id;
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      (raw as { type?: unknown }).type !== SENSITIVE_BAR_MESSAGE ||
+      sender.id !== chrome.runtime.id ||
+      sender.frameId !== 0 ||
+      typeof tabId !== 'number'
+    )
+      return false;
+    const { id, nonce, decision } = raw as Record<string, unknown>;
+    if (
+      typeof id !== 'string' ||
+      typeof nonce !== 'string' ||
+      (decision !== 'once' && decision !== 'site' && decision !== 'deny')
+    )
+      return false;
+    void (async () => {
+      await boot;
+      const pending = sensitiveAuth.pending(id);
+      // The bar lives in the task page's top frame; anything else is not the owner's bar.
+      if (!pending || originOf(sender.url ?? '') !== pending.sourceOrigin) return;
+      const taskId = confirmTasks.get(id);
+      confirmTasks.delete(id);
+      const result = sensitiveAuth.decide(id, nonce, decision, tabId);
+      const note = (status: Parameters<typeof inlineConfirmNote>[0]) => {
+        if (taskId && taskId === loop.taskId)
+          loop.noteForAgent(
+            taskId,
+            inlineConfirmNote(status, pending.targetOrigin, pending.target.kind),
+          );
+      };
+      if (!result.ok) {
+        sensitiveAuth.invalidateTab(tabId, 'deny');
+        note(result.reason === 'mismatch' ? 'blocked' : 'declined');
+        return;
+      }
+      if (result.decision === 'deny') {
+        sensitiveAuth.invalidateTab(tabId, 'deny');
+        note('declined');
+      } else if (result.decision === 'once') note('allowed-once');
+      else {
+        // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
+        await grantSiteCredential(pending.targetOrigin, SITE_GRANT_MINUTES);
+        if (state.siteAccessSuggestion?.sensitive) state.siteAccessSuggestion = undefined;
+        clearPageContexts();
+        publish();
+        note('allowed-site');
+      }
+    })().catch(() => {});
+    return false;
+  });
 
   // ---------------------------------------------------------------- panel
   chrome.runtime.onMessage.addListener((raw, sender, reply) => {

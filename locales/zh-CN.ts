@@ -572,4 +572,23 @@ export default {
   siteAccessNeedsAttention: '规则需要重置',
   detailedCapture: '采集详细诊断',
   detailedShort: '默认关闭，仅保存在本机，不自动分享',
+  sensitiveBarTitle: 'Zylos Browser：确认敏感输入',
+  sensitiveBarTitleClick: 'Zylos Browser：确认不可撤销操作',
+  sensitiveBarTitleMismatch: 'Zylos Browser：站点不一致，已拦截',
+  sensitiveBarSource: '来源站点',
+  sensitiveBarTarget: '目标站点',
+  sensitiveBarInput: '目标',
+  sensitiveBarContent: '内容',
+  sensitiveBarContentOtp: '验证码（不显示内容）',
+  sensitiveBarContentPassword: '密码或密钥（不显示内容）',
+  sensitiveBarContentClick: '不可撤销的点击',
+  sensitiveBarContentClickLabel: '点击“{label}”',
+  sensitiveBarAllowOnce: '允许一次',
+  sensitiveBarConfirmClick: '确认这次点击',
+  sensitiveBarAllowSite: '允许本站点（{minutes} 分钟，可撤销）',
+  sensitiveBarDeny: '拒绝',
+  sensitiveBarHint:
+    '“允许一次”仅对本页面的这个输入框或按钮生效，{minutes} 分钟后失效，离开页面即取消。不会显示或保存具体内容。',
+  sensitiveBarHintMismatch:
+    '该输入框属于与任务页面不同的站点。为防钓鱼已拦截，不会输入或点击任何内容。',
 };
