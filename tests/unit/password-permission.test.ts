@@ -482,13 +482,15 @@ describe('Agent instruction switch for passwords', () => {
   it('keeps the original rule by default and names owner password sites when allowed', async () => {
     const { DEFAULT_SENSITIVE_INPUT_RULE, withSensitiveInputRule } =
       await import('../../utils/otp-instructions');
-    expect(withSensitiveInputRule(guide, [], [])).toBe(guide);
+    expect(withSensitiveInputRule(guide, [], [])).toContain('confirmation card on the page');
     const allowed = withSensitiveInputRule(guide, [], ['https://accounts.example']);
     expect(allowed).not.toContain(DEFAULT_SENSITIVE_INPUT_RULE);
     expect(allowed).toContain('owner allowed Agent password entry');
     expect(allowed).toContain('site rules: https://accounts.example');
     expect(allowed).toContain('One-time codes (OTP) also require user input.');
-    expect(allowed).toContain('On SENSITIVE_INPUT or anywhere else, return blocked.');
+    expect(allowed).toContain(
+      'retry the refused action once only if an owner-permission note there allows it; otherwise return blocked.',
+    );
     const both = withSensitiveInputRule(guide, ['*.example.com'], ['https://accounts.example']);
     expect(both).toContain('site rules: *.example.com');
     expect(both).toContain('site rules: https://accounts.example');

@@ -299,7 +299,13 @@ describe('Agent instruction switch', () => {
     const { DEFAULT_SENSITIVE_INPUT_RULE, withSensitiveInputRule } =
       await import('../../utils/otp-instructions');
     expect(guide).toContain(DEFAULT_SENSITIVE_INPUT_RULE);
-    expect(withSensitiveInputRule(guide, [])).toBe(guide);
+    // #79 R1-3: even without owner sites, the rule tells the Agent how the in-page
+    // card's answer arrives and that only an allowing note permits one retry.
+    const none = withSensitiveInputRule(guide, []);
+    expect(none).not.toContain(DEFAULT_SENSITIVE_INPUT_RULE);
+    expect(none).toContain('Passwords/OTP require user input.');
+    expect(none).toContain('retry the refused action once only if an owner-permission note');
+    expect(none).toContain('otherwise return blocked.');
     const allowed = withSensitiveInputRule(guide, ['*.example.com', 'https://accounts.example']);
     expect(allowed).not.toContain(DEFAULT_SENSITIVE_INPUT_RULE);
     expect(allowed).toContain('Passwords always require user input; return blocked.');
@@ -354,9 +360,8 @@ describe('Agent instruction switch', () => {
     await p.revokeSiteCredential(p.siteAccessState().credentials![0]!.id);
     loop.accept(requests[2].id, step);
     await vi.waitFor(() => expect(requests).toHaveLength(4));
-    expect(requests[3].execution.instructions).toContain(
-      'Passwords/OTP require user input; return blocked.',
-    );
+    expect(requests[3].execution.instructions).toContain('Passwords/OTP require user input.');
+    expect(requests[3].execution.instructions).not.toContain('site rules:');
     loop.cancel();
   });
 });

@@ -5,16 +5,25 @@
 ### Added
 
 - In-page sensitive-auth confirmation (#79): when the Agent hits an OTP or
-  password field, a small card appears next to that field asking whether to let
-  the Agent fill it, with Allow once / Allow this site (60 min, revocable) /
-  Deny; source site, target site, target field and a value-free summary are
-  under "Details". A one-time grant covers only that element on that page and
-  is spent by one action; deny, timeout, navigation or a different element put
-  it back to blocked. A field from a different site than the task page gets a
-  red card and is blocked. Irreversible clicks (register, place order, pay,
-  agree to terms) need a one-time confirmation on the same card. If the card
-  cannot render, the field stays refused with `SENSITIVE_INPUT`; the sidebar
-  switches remain.
+  password field, a small card next to that field asks the owner, naming the
+  site ("Allow Zylos to enter the one-time code on example.com?"), with Just
+  this once / Allow this site (60 min, also covers passwords and keys,
+  revocable) / Don't allow; source site, target site, target field and a
+  value-free summary are under "Details". The running task waits for the answer
+  (up to 2 minutes) and the Agent receives it in the same round, so no
+  "continue" is needed. While the card is pending, the extension sends no Agent
+  input to that tab, and the card is hidden from the Agent's snapshot. A
+  decision counts only for a real click on the card after it has been fully
+  visible for 600 ms (top-layer popover, IntersectionObserver v2 visibility,
+  tamper and hit-test checks). A one-time grant covers only that element on
+  that page and is spent by one action; deny, timeout, navigation, a different
+  element or the end of the task put it back to blocked. A field or button
+  from a different site than the task page gets a red card, blocked by default,
+  with only an explicit "Allow once anyway". Clicks on buttons and links whose
+  label looks like registration, ordering, payment or agreeing to terms need
+  the same one-time confirmation (matching is heuristic; coordinate clicks and
+  Enter key presses are not gated). If the card cannot render, the field stays
+  refused with `SENSITIVE_INPUT`; the sidebar switches remain.
 
 ## [0.20.4] - 2026-12-18
 

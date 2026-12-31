@@ -2297,3 +2297,42 @@ test('a hung Chrome call during popup adoption cannot wedge the popup queue (OPE
   }
   await s.executor.release(false);
 });
+
+test('Agent input cannot decide a pending in-page confirmation card (#79 R1-1)', async () => {
+  const s = await observationSetup();
+  const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+  const original = chrome.debugger.sendCommand;
+  const inputs = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method.startsWith('Input.')) inputs.push(method);
+    return original(target, method, params);
+  };
+  try {
+    const request = sensitiveAuth.request({
+      sourceUrl: s.tab.url,
+      target: {
+        tabId: s.tab.id,
+        pageUrl: s.tab.url,
+        frameUrl: s.tab.url,
+        backendNodeId: 1,
+        kind: 'otp',
+      },
+    });
+    assert.ok(request && sensitiveAuth.hasPending(s.tab.id));
+    // Coordinates, keys and typing all stop before any native input is sent.
+    for (const command of [
+      { op: 'click', x: 100, y: 100 },
+      { op: 'keypress', key: 'Enter' },
+    ])
+      await assert.rejects(s.executor.execute(command, Date.now() + 10000), (error) => {
+        assert.equal(error.code, 'SENSITIVE_INPUT');
+        return true;
+      });
+    assert.deepEqual(inputs, []);
+    sensitiveAuth.invalidateTab(s.tab.id, 'test');
+    await s.executor.execute({ op: 'click', x: 100, y: 100 }, Date.now() + 10000);
+    assert.ok(inputs.includes('Input.dispatchMouseEvent'));
+  } finally {
+    chrome.debugger.sendCommand = original;
+  }
+});

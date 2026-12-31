@@ -116,6 +116,7 @@ const toDraft = (value: unknown) => {
   const { text, attachments = [], ...rest } = m;
   return { ...rest, message: { role: 'user', content: [{ type: 'text', text }, ...attachments] } };
 };
+let messageHandlers: Handler[] = [];
 const ask = (m: unknown) =>
   new Promise<{ ok: boolean; value?: Record<string, unknown>; error?: string }>((resolve) =>
     internal(toDraft(m), {}, (v) => resolve(v as never)),
@@ -127,6 +128,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sockets = [];
   broadcasts = [];
+  messageHandlers = [];
   storage = {
     remoteConfig: { relayUrl: 'wss://agent.example/browser-remote/ext', key: KEY, enabled: true },
   };
@@ -154,6 +156,7 @@ beforeEach(() => {
       }),
       onMessage: {
         addListener: (h: Handler) => {
+          messageHandlers.push(h);
           internal = h;
         },
       },
@@ -2174,7 +2177,12 @@ describe('decision transport background', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(['disconnected', 'reconnecting']).toContain((await state()).recovery);
   });
-  async function refusedField(frameUrl?: string, before?: () => Promise<void>, targetField = true) {
+  async function refusedField(
+    frameUrl?: string,
+    before?: () => Promise<void>,
+    targetField = true,
+    confirm?: unknown,
+  ) {
     const ws = await bootConnected();
     await before?.();
     const request = await selectPage(ws);
@@ -2193,6 +2201,7 @@ describe('decision transport background', () => {
       });
       if (frameUrl) Object.defineProperty(error, 'frameUrl', { value: frameUrl });
       Object.defineProperty(error, 'targetField', { value: targetField });
+      if (confirm) Object.defineProperty(error, 'confirm', { value: confirm });
       throw error;
     });
     await respond(ws, request, {
@@ -2202,6 +2211,66 @@ describe('decision transport background', () => {
     await flush();
     return ws;
   }
+
+  it('the in-page card gives one answer per refusal and the waiting task receives it (#79 R1-3, R1-5)', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const confirm = {
+      target: {
+        tabId: 7,
+        pageUrl: 'https://example.com/login',
+        frameUrl: 'https://example.com/login',
+        backendNodeId: 5,
+        kind: 'password',
+      },
+      label: 'Password',
+    };
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      confirm,
+    );
+    expect(executeScript).toHaveBeenCalledTimes(1);
+    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+    expect(spec.text.question).toContain('example.com');
+    // The round is still waiting for the owner: no result was sent yet.
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    const bar = messageHandlers.find((h) => h !== internal)!;
+    const sender = {
+      id: chrome.runtime.id,
+      frameId: 0,
+      tab: { id: 7 },
+      url: 'https://example.com/login',
+    };
+    // A message with the wrong nonce, or from another frame, decides nothing.
+    bar(
+      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: 'x', decision: 'once' },
+      sender,
+      () => {},
+    );
+    bar(
+      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'once' },
+      { ...sender, frameId: 3 },
+      () => {},
+    );
+    await flush();
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before);
+    bar(
+      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'once' },
+      sender,
+      () => {},
+    );
+    await flush();
+    await flush();
+    const answered = ws.last('agent-request')! as any;
+    const owner = (answered.execution.results as any[]).filter(
+      (r) => r.method === 'owner-permission',
+    );
+    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-once' }]);
+    expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
+  });
 
   it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {
     // e.g. Tab while a third-party frame holds focus on its own password field.

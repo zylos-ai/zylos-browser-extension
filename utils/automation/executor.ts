@@ -1,4 +1,5 @@
 import { exportSpreadsheet } from './task-download';
+import { sensitiveAuth } from '../sensitive-auth';
 import { PageActions, type ElementRef, type Target } from './page-actions';
 import {
   diagnosticSend,
@@ -2590,6 +2591,10 @@ async function executeInternal(
     params: Record<string, unknown> = {},
   ): Promise<CdpResults[M]> {
     check();
+    // While the owner's in-page confirmation is pending on this tab, no Agent input
+    // reaches it: any click on the card must come from the user (#79 R1-1).
+    if (method.startsWith('Input.') && sensitiveAuth.hasPending(lease.id))
+      fail('SENSITIVE_INPUT', 'Owner confirmation pending on this page; Agent input is paused');
     const tab = await chrome.tabs.get(lease.id);
     check();
     if (!inScope(tab, session) || tab.id !== session?.tabId || !inspectable(tab)) {
@@ -2620,6 +2625,10 @@ async function executeInternal(
     sessionId?: string,
   ): Promise<any> {
     check();
+    // While the owner's in-page confirmation is pending on this tab, no Agent input
+    // reaches it: any click on the card must come from the user (#79 R1-1).
+    if (method.startsWith('Input.') && sensitiveAuth.hasPending(lease.id))
+      fail('SENSITIVE_INPUT', 'Owner confirmation pending on this page; Agent input is paused');
     const tab = await chrome.tabs.get(lease.id);
     check();
     if (!inScope(tab, session) || !inspectable(tab) || tab.url !== lease.url) fail('PAGE_CHANGED');

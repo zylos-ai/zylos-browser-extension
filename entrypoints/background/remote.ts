@@ -226,8 +226,6 @@ export function startRemoteBackground() {
   initializeExecutor();
   const preview = new LivePreview();
   const state: RemoteState = { ...initialRemoteState, chat: [] };
-  // In-page confirmation requests (#79) and the task that raised each one.
-  const confirmTasks = new Map<string, string | undefined>();
   // OS/arch/browser version hint for the Agent's connection list and the panel
   // (no permission needed). The navigator part is known at once; getPlatformInfo
   // adds the architecture before the first relay hello in practice.
@@ -1059,6 +1057,7 @@ export function startRemoteBackground() {
               // origin of the refusing frame. Only the owner's click grants it.
               const page =
                 checkedPage ?? (await currentSiteDocument(bound.windowId).catch(() => null));
+              let sidebarNote: ReturnType<typeof credentialNote> | undefined;
               const confirm = (error as { confirm?: SensitiveConfirm }).confirm;
               const irreversible = confirm?.target.kind === 'irreversible';
               const frameUrl = (error as { frameUrl?: unknown }).frameUrl;
@@ -1087,10 +1086,8 @@ export function startRemoteBackground() {
                 };
                 // Delivered with this round's results, so even a blocked reply can
                 // tell the owner where to allow it (the Agent never sees a value).
-                loop.noteForAgent(
-                  taskId,
-                  credentialNote('requested', frameOrigin || target.origin),
-                );
+                // Only when the in-page card below cannot answer: one note per refusal.
+                sidebarNote = credentialNote('requested', frameOrigin || target.origin);
               }
               // In-page confirmation bar (#79) next to the page, bound to this exact
               // element. If it cannot render, the refusal above stays the answer
@@ -1110,25 +1107,36 @@ export function startRemoteBackground() {
                   summary: confirm.label,
                 });
                 if (request) {
-                  confirmTasks.set(request.id, taskId);
                   const shown = await showSensitiveBar(
                     page.tabId,
                     barSpec(request, workerLocale(), confirm.rect),
                   );
                   if (!shown) sensitiveAuth.invalidateTab(page.tabId, 'bar-unavailable');
                   else {
-                    setTimeout(() => sensitiveAuth.sweep(), request.expiresAt - Date.now() + 50);
-                    loop.noteForAgent(
-                      taskId,
-                      inlineConfirmNote(
-                        request.mismatch ? 'blocked' : 'requested',
-                        request.targetOrigin,
-                        request.target.kind,
-                      ),
-                    );
+                    // The task waits for the owner's answer (#79 R1-3), so a decision
+                    // always reaches the Agent in this round's results; Agent input to
+                    // the tab is paused meanwhile (executor). Task end drops the card.
+                    sidebarNote = undefined;
+                    const decided = await waitForConfirm(request.id, request.expiresAt, taskId);
+                    const status =
+                      decided === 'once'
+                        ? 'allowed-once'
+                        : decided === 'site'
+                          ? 'allowed-site'
+                          : decided === 'invalidated'
+                            ? undefined
+                            : decided === 'expired'
+                              ? 'unanswered'
+                              : 'declined';
+                    if (status)
+                      loop.noteForAgent(
+                        taskId,
+                        inlineConfirmNote(status, request.targetOrigin, request.target.kind),
+                      );
                   }
                 }
               }
+              if (sidebarNote) loop.noteForAgent(taskId, sidebarNote);
             }
             if (
               detailed.valid(operationConsent) &&
@@ -1183,6 +1191,8 @@ export function startRemoteBackground() {
       noteTaskPage();
       state.agentActivity = undefined;
       idem.cancel();
+      // No card or unused one-time grant outlives the task that asked for it (#79 R1-3).
+      sensitiveAuth.invalidateAll('task-ended');
       preview.finish(status === 'done' ? 'completed' : status === 'blocked' ? 'blocked' : 'error');
       activity.end(status === 'done' ? 'completed' : 'interrupted');
       const recoveryTerminal = loop.recovering;
@@ -2392,6 +2402,36 @@ export function startRemoteBackground() {
 
   // ------------------------------------------- in-page confirmation bar (#79)
   sensitiveAuth.setListener(({ tabId }) => void hideSensitiveBar(tabId));
+  // Resolve with the owner's answer; give up when it expires or the task ends.
+  async function waitForConfirm(id: string, expiresAt: number, taskId: string | undefined) {
+    let poll: ReturnType<typeof setInterval> | undefined;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        sensitiveAuth.wait(id),
+        new Promise<'invalidated'>((resolve) => {
+          poll = setInterval(() => {
+            if (loop.taskId !== taskId) {
+              sensitiveAuth.invalidateAll('task-ended');
+              resolve('invalidated');
+            }
+          }, 500);
+        }),
+        new Promise<'expired'>((resolve) => {
+          expiry = setTimeout(
+            () => {
+              sensitiveAuth.sweep();
+              resolve('expired');
+            },
+            Math.max(0, expiresAt - Date.now()) + 50,
+          );
+        }),
+      ]);
+    } finally {
+      clearInterval(poll);
+      clearTimeout(expiry);
+    }
+  }
   const invalidateOnNavigation = (details: { tabId: number; frameId: number }) => {
     if (details.frameId === 0) sensitiveAuth.invalidateTab(details.tabId, 'navigation');
   };
@@ -2421,33 +2461,22 @@ export function startRemoteBackground() {
       const pending = sensitiveAuth.pending(id);
       // The bar lives in the task page's top frame; anything else is not the owner's bar.
       if (!pending || originOf(sender.url ?? '') !== pending.sourceOrigin) return;
-      const taskId = confirmTasks.get(id);
-      confirmTasks.delete(id);
-      const result = sensitiveAuth.decide(id, nonce, decision, tabId);
-      const note = (status: Parameters<typeof inlineConfirmNote>[0]) => {
-        if (taskId && taskId === loop.taskId)
-          loop.noteForAgent(
-            taskId,
-            inlineConfirmNote(status, pending.targetOrigin, pending.target.kind),
-          );
-      };
-      if (!result.ok) {
-        sensitiveAuth.invalidateTab(tabId, 'deny');
-        note(result.reason === 'mismatch' ? 'blocked' : 'declined');
-        return;
-      }
-      if (result.decision === 'deny') {
-        sensitiveAuth.invalidateTab(tabId, 'deny');
-        note('declined');
-      } else if (result.decision === 'once') note('allowed-once');
-      else {
+      if (decision === 'site' && !pending.mismatch && pending.target.kind !== 'irreversible') {
         // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
+        // Stored before the decision resolves, so the Agent's retry sees it.
         await grantSiteCredential(pending.targetOrigin, SITE_GRANT_MINUTES);
         if (state.siteAccessSuggestion?.sensitive) state.siteAccessSuggestion = undefined;
         clearPageContexts();
         publish();
-        note('allowed-site');
       }
+      const result = sensitiveAuth.decide(id, nonce, decision, tabId);
+      // A forged token or another tab's message decides nothing; a refused or
+      // denied answer drops the tab back to blocked.
+      if (
+        (result.ok && result.decision === 'deny') ||
+        (!result.ok && (result.reason === 'mismatch' || result.reason === 'not-allowed'))
+      )
+        sensitiveAuth.invalidateTab(tabId, 'deny');
     })().catch(() => {});
     return false;
   });

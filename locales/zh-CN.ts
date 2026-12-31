@@ -572,10 +572,10 @@ export default {
   siteAccessNeedsAttention: '规则需要重置',
   detailedCapture: '采集详细诊断',
   detailedShort: '默认关闭，仅保存在本机，不自动分享',
-  sensitiveCardAskOtp: '允许 Zylos 填入验证码？',
-  sensitiveCardAskPassword: '允许 Zylos 填入密码？',
-  sensitiveCardAskClick: '允许 Zylos 点击“{label}”？',
-  sensitiveCardMismatch: '目标站点 {host} 与当前页面不同，已阻断',
+  sensitiveCardAskOtp: '允许 Zylos 在 {host} 填入验证码？',
+  sensitiveCardAskPassword: '允许 Zylos 在 {host} 填入密码？',
+  sensitiveCardAskClick: '允许 Zylos 在 {host} 点击“{label}”？',
+  sensitiveCardMismatch: '{host} 与当前页面 {source} 不是同一站点，默认阻断',
   sensitiveBarSource: '来源站点',
   sensitiveBarTarget: '目标站点',
   sensitiveBarInput: '目标',
@@ -589,7 +589,8 @@ export default {
   sensitiveCardDetails: '详情',
   sensitiveCardClose: '关闭',
   sensitiveBarHint:
-    '“仅这一次”只对这个输入框或按钮生效，{minutes} 分钟后或离开页面即失效；“允许此站点”有效 {siteMinutes} 分钟，可在设置中撤销。不会显示或保存具体内容。',
+    '“仅这一次”只对这个输入框或按钮生效，{minutes} 分钟后或离开页面即失效；“允许此站点”会允许 Zylos 在该站点填写密码、密钥和验证码 {siteMinutes} 分钟，可在设置中撤销。不会显示或保存具体内容。',
   sensitiveBarHintMismatch:
-    '该输入框属于与任务页面不同的站点。为防钓鱼已拦截，不会输入或点击任何内容。',
+    '该输入框或按钮属于与任务页面不同的站点，可能是钓鱼。除非你允许这一次操作，否则不会输入或点击任何内容。',
+  sensitiveCardAllowAnyway: '仍允许一次',
 };

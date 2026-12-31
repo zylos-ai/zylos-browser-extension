@@ -35,12 +35,24 @@ export type BarSpec = {
 };
 
 export function renderSensitiveBar(spec: BarSpec) {
-  const HOST_ID = 'zylos-sensitive-auth-bar';
-  document.getElementById(HOST_ID)?.remove();
+  // The host is remembered in this isolated world only; it carries no fixed id.
+  const scope = globalThis as unknown as { __zylosSensitiveCard?: () => void };
+  scope.__zylosSensitiveCard?.();
   const host = document.createElement('div');
-  host.id = HOST_ID;
-  host.style.cssText =
-    'all:initial;position:fixed;left:0;top:0;width:0;height:0;overflow:visible;z-index:2147483647;';
+  if (typeof host.showPopover !== 'function' || typeof IntersectionObserver !== 'function')
+    return false; // Cannot prove visibility: fail closed.
+  // Inline !important beats any page stylesheet; JS tampering is caught below.
+  const HOST_STYLE =
+    'all:initial!important;position:fixed!important;inset:0 auto auto 0!important;' +
+    'width:0!important;height:0!important;margin:0!important;padding:0!important;' +
+    'border:0!important;overflow:visible!important;display:block!important;' +
+    'opacity:1!important;visibility:visible!important;filter:none!important;' +
+    'transform:none!important;clip-path:none!important;mix-blend-mode:normal!important;' +
+    'background:transparent!important;z-index:2147483647!important;';
+  host.style.cssText = HOST_STYLE;
+  host.popover = 'manual';
+  // Left out of the Agent's accessibility snapshot (#79 R1-1).
+  host.setAttribute('aria-hidden', 'true');
   const root = host.attachShadow({ mode: 'closed' });
   const danger = spec.mode === 'mismatch';
   const accent = danger ? '#dc2626' : spec.mode === 'irreversible' ? '#d97706' : '#2563eb';
@@ -59,6 +71,7 @@ export function renderSensitiveBar(spec: BarSpec) {
       border:1px solid #d1d5db;background:#fff;color:#111827}
     button.primary{background:${accent};border-color:${accent};color:#fff}
     button.text{border:none;background:none;color:#6b7280;padding:3px 4px}
+    button.danger{color:#b91c1c;text-decoration:underline}
     button.more{margin-left:auto}
     .details{margin-top:7px;padding-top:6px;border-top:1px solid #f3f4f6;color:#374151}
     dl{display:grid;grid-template-columns:auto 1fr;gap:1px 8px;margin:0}
@@ -97,16 +110,51 @@ export function renderSensitiveBar(spec: BarSpec) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let frame = 0;
+  // Clickjacking defenses (#79 R1-2): a decision counts only if the card was
+  // actually visible (IntersectionObserver v2: opacity, filters, transforms and
+  // occlusion), has been on screen for ARM_MS, the host was not tampered with,
+  // and the click landed on the card itself in the top layer.
+  const ARM_MS = 600;
+  let visibleSince = 0;
+  let tampered = false;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[entries.length - 1] as IntersectionObserverEntry & {
+        isVisible?: boolean;
+      };
+      const visible = entry?.isVisible === true;
+      if (!visible) visibleSince = 0;
+      else if (!visibleSince) visibleSince = performance.now();
+    },
+    { trackVisibility: true, delay: 100, threshold: [1] } as IntersectionObserverInit,
+  );
+  const mutations = new MutationObserver(() => {
+    tampered = true;
+  });
   const done = () => {
     clearTimeout(timer);
     cancelAnimationFrame(frame);
     removeEventListener('scroll', schedule, true);
     removeEventListener('resize', schedule);
+    observer.disconnect();
+    mutations.disconnect();
+    if (scope.__zylosSensitiveCard === done) delete scope.__zylosSensitiveCard;
     host.remove();
   };
+  scope.__zylosSensitiveCard = done;
+  const accepted = (event: Event) => {
+    // Pages cannot synthesize a trusted click; the Agent's input is paused by the
+    // extension while this card is pending, so a trusted click is the user's.
+    if (!event.isTrusted || tampered || !host.isConnected) return false;
+    if (!visibleSince || performance.now() - visibleSince < ARM_MS) return false;
+    if (host.style.cssText !== hostStyle || !host.matches(':popover-open')) return false;
+    const { clientX: x, clientY: y } = event as MouseEvent;
+    const r = card.getBoundingClientRect();
+    if (!(x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    return document.elementFromPoint(x, y) === host;
+  };
   const choose = (decision: string) => (event: Event) => {
-    // Only a real user gesture counts; pages cannot synthesize a trusted click.
-    if (!event.isTrusted) return;
+    if (!accepted(event)) return;
     done();
     try {
       void chrome.runtime
@@ -123,11 +171,18 @@ export function renderSensitiveBar(spec: BarSpec) {
     row.append(b);
     return b;
   };
-  if (spec.mode !== 'mismatch') button(spec.text.once, 'primary', choose('once'));
-  if (spec.mode === 'credential') button(spec.text.site, '', choose('site'));
-  button(spec.mode === 'mismatch' ? spec.text.close : spec.text.deny, 'text', choose('deny'));
+  if (spec.mode === 'mismatch') {
+    // Blocked by default; an explicit, secondary one-time allow is the only way on.
+    button(spec.text.deny, 'primary', choose('deny'));
+    button(spec.text.once, 'text danger', choose('once'));
+  } else {
+    button(spec.text.once, 'primary', choose('once'));
+    if (spec.mode === 'credential') button(spec.text.site, '', choose('site'));
+    button(spec.text.deny, 'text', choose('deny'));
+  }
   const more = button(`${spec.text.details} ▾`, 'text more', (event) => {
     if (!event.isTrusted) return;
+    visibleSince = 0; // Layout changes: re-arm before a decision counts.
     details.hidden = !details.hidden;
     more.textContent = `${spec.text.details} ${details.hidden ? '▾' : '▴'}`;
     schedule();
@@ -135,6 +190,10 @@ export function renderSensitiveBar(spec: BarSpec) {
   card.append(q, row, details);
   root.append(style, highlight, card);
   (document.body || document.documentElement).append(host);
+  host.showPopover();
+  const hostStyle = host.style.cssText;
+  observer.observe(card);
+  mutations.observe(host, { attributes: true });
 
   // Anchor: track the live element at the anchor point when it is still there.
   const a = spec.anchor;
@@ -202,13 +261,21 @@ export function renderSensitiveBar(spec: BarSpec) {
 }
 
 export function removeSensitiveBar() {
-  document.getElementById('zylos-sensitive-auth-bar')?.remove();
+  (globalThis as unknown as { __zylosSensitiveCard?: () => void }).__zylosSensitiveCard?.();
   return true;
 }
 
 const KIND_CONTENT: Record<'otp' | 'password', TranslationKey> = {
   otp: 'sensitiveBarContentOtp',
   password: 'sensitiveBarContentPassword',
+};
+
+const hostOf = (origin: string) => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return '';
+  }
 };
 
 /** Localized, value-free card description of a request. */
@@ -223,12 +290,8 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
       : 'credential';
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const label = request.summary || request.targetLabel;
-  let host = request.targetOrigin;
-  try {
-    host = new URL(request.targetOrigin).host;
-  } catch {
-    /* keep origin */
-  }
+  // Shown in the question itself (#79 R1-6): the site name is the user's clue.
+  const host = hostOf(request.targetOrigin) || request.targetOrigin;
   return {
     id: request.id,
     nonce: request.nonce,
@@ -239,12 +302,12 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
     text: {
       question:
         mode === 'mismatch'
-          ? t('sensitiveCardMismatch', { host })
+          ? t('sensitiveCardMismatch', { host, source: hostOf(request.sourceOrigin) || '-' })
           : kind === 'irreversible'
-            ? t('sensitiveCardAskClick', { label })
+            ? t('sensitiveCardAskClick', { label, host })
             : kind === 'otp'
-              ? t('sensitiveCardAskOtp')
-              : t('sensitiveCardAskPassword'),
+              ? t('sensitiveCardAskOtp', { host })
+              : t('sensitiveCardAskPassword', { host }),
       details: t('sensitiveCardDetails'),
       close: t('sensitiveCardClose'),
       source: t('sensitiveBarSource'),
@@ -255,7 +318,7 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
         mode === 'mismatch'
           ? t('sensitiveBarHintMismatch')
           : t('sensitiveBarHint', { minutes, siteMinutes: SITE_GRANT_MINUTES }),
-      once: t('sensitiveBarAllowOnce'),
+      once: mode === 'mismatch' ? t('sensitiveCardAllowAnyway') : t('sensitiveBarAllowOnce'),
       site: t('sensitiveBarAllowSite'),
       deny: t('sensitiveBarDeny'),
     },

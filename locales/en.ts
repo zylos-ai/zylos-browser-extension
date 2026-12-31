@@ -617,10 +617,10 @@ export default {
   siteAccessNeedsAttention: 'Rules need a reset',
   detailedCapture: 'Capture detailed diagnostics',
   detailedShort: 'Off by default; local only, never shared automatically',
-  sensitiveCardAskOtp: 'Allow Zylos to enter the one-time code?',
-  sensitiveCardAskPassword: 'Allow Zylos to enter the password?',
-  sensitiveCardAskClick: 'Allow Zylos to click "{label}"?',
-  sensitiveCardMismatch: 'Target site {host} differs from this page. Blocked.',
+  sensitiveCardAskOtp: 'Allow Zylos to enter the one-time code on {host}?',
+  sensitiveCardAskPassword: 'Allow Zylos to enter the password on {host}?',
+  sensitiveCardAskClick: 'Allow Zylos on {host} to click "{label}"?',
+  sensitiveCardMismatch: '{host} is not the site of this page ({source}). Blocked by default.',
   sensitiveBarSource: 'Source site',
   sensitiveBarTarget: 'Target site',
   sensitiveBarInput: 'Target',
@@ -634,7 +634,8 @@ export default {
   sensitiveCardDetails: 'Details',
   sensitiveCardClose: 'Close',
   sensitiveBarHint:
-    '"Just this once" covers only this field or button and expires in {minutes} min or when you leave the page. "Allow this site" lasts {siteMinutes} min and can be revoked in Settings. Values are never shown or saved.',
+    '"Just this once" covers only this field or button and expires in {minutes} min or when you leave the page. "Allow this site" lets Zylos fill passwords, keys and codes on this site for {siteMinutes} min; revoke it in Settings. Values are never shown or saved.',
   sensitiveBarHintMismatch:
-    'The field belongs to a different site than the page the task is on. Blocked to prevent phishing; nothing will be entered or clicked.',
+    'The field or button belongs to a different site than the page the task is on, which can be phishing. Nothing is entered or clicked unless you allow this one action.',
+  sensitiveCardAllowAnyway: 'Allow once anyway',
 } satisfies Record<keyof typeof zh, string>;

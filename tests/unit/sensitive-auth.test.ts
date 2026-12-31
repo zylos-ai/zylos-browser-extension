@@ -76,20 +76,61 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(target())).toBe(false);
   });
 
-  test('source/target site mismatch is blocked: allow is refused, only deny works', () => {
+  test('source/target site mismatch: blocked by default, never site-wide, explicit once only (R1-5)', () => {
     const { m } = machine();
     const cross = target({ frameUrl: 'https://login-evil.example/frame' });
     const r = m.request({ sourceUrl: page, target: cross })!;
     expect(r.mismatch).toBe(true);
     expect(r.sourceOrigin).toBe('https://accounts.example');
     expect(r.targetOrigin).toBe('https://login-evil.example');
-    expect(m.decide(r.id, r.nonce, 'once', 7)).toEqual({ ok: false, reason: 'mismatch' });
+    // Nothing is allowed until the owner explicitly answers.
     expect(m.allowedOnce(cross)).toBe(false);
-    const r2 = m.request({ sourceUrl: page, target: cross })!;
-    expect(m.decide(r2.id, r2.nonce, 'site', 7)).toEqual({ ok: false, reason: 'mismatch' });
+    expect(m.decide(r.id, r.nonce, 'site', 7)).toEqual({ ok: false, reason: 'mismatch' });
+    expect(m.allowedOnce(cross)).toBe(false);
     expect(m.audit().some((e) => e.action === 'blocked' && e.reason === 'site-mismatch')).toBe(
       true,
     );
+    // A cross-origin "I agree" button or field can be allowed once, for that element only.
+    const r2 = m.request({ sourceUrl: page, target: { ...cross, kind: 'irreversible' } })!;
+    expect(m.decide(r2.id, r2.nonce, 'once', 7)).toMatchObject({ ok: true, decision: 'once' });
+    expect(m.allowedOnce({ ...cross, kind: 'irreversible' })).toBe(true);
+    expect(m.allowedOnce({ ...cross, kind: 'irreversible', backendNodeId: 1 })).toBe(false);
+  });
+
+  test('waiters receive the decision, the timeout or the invalidation (R1-3)', async () => {
+    const { m, advance } = machine();
+    const r = m.request({ sourceUrl: page, target: target() })!;
+    expect(m.hasPending(7)).toBe(true);
+    const once = m.wait(r.id);
+    m.decide(r.id, r.nonce, 'once', 7);
+    await expect(once).resolves.toBe('once');
+    expect(m.hasPending(7)).toBe(false);
+
+    const r2 = m.request({ sourceUrl: page, target: target() })!;
+    const timedOut = m.wait(r2.id);
+    advance(REQUEST_TIMEOUT_MS + 1);
+    m.sweep();
+    await expect(timedOut).resolves.toBe('expired');
+
+    const r3 = m.request({ sourceUrl: page, target: target() })!;
+    const refused = m.wait(r3.id);
+    m.decide(r3.id, r3.nonce, 'site', 99);
+    // A wrong-tab answer is not an answer; still pending.
+    expect(m.hasPending(7)).toBe(true);
+    m.invalidateTab(7, 'navigation');
+    await expect(refused).resolves.toBe('invalidated');
+    await expect(m.wait('missing')).resolves.toBe('invalidated');
+  });
+
+  test('task end drops every card and unused one-time grant (R1-3)', () => {
+    const { m, cleared } = machine();
+    const r = m.request({ sourceUrl: page, target: target() })!;
+    m.decide(r.id, r.nonce, 'once', 7);
+    m.request({ sourceUrl: page, target: target({ tabId: 8 }) });
+    m.invalidateAll('task-ended');
+    expect(m.allowedOnce(target())).toBe(false);
+    expect(m.hasPending(8)).toBe(false);
+    expect(cleared).toEqual(['task-ended', 'task-ended']);
   });
 
   test('a pending request times out and the bar is cleared; a grant also expires', () => {
@@ -334,7 +375,13 @@ describe('confirmation bar', () => {
       });
       expect(spec.text.once).toBeTruthy();
       expect(spec.text.hint).toMatch(/60/);
+      // R1-7: the site option says it also covers passwords and keys.
+      expect(spec.text.hint).toMatch(
+        locale === 'en' ? /passwords, keys and codes/ : /密码、密钥和验证码/,
+      );
+      // R1-6: the site asking is named in the question itself.
       expect(spec.text.question).toMatch(/Zylos/);
+      expect(spec.text.question).toContain('accounts.example');
     }
     const mismatch = bar.barSpec(
       request({ mismatch: true, targetOrigin: 'https://evil.example' }),
@@ -342,7 +389,9 @@ describe('confirmation bar', () => {
     );
     expect(mismatch.mode).toBe('mismatch');
     expect(mismatch.text.question).toContain('evil.example');
-    expect(mismatch.text.question).toContain('已阻断');
+    expect(mismatch.text.question).toContain('默认阻断');
+    expect(mismatch.text.question).toContain('accounts.example');
+    expect(mismatch.text.once).toBe('仍允许一次');
     expect(bar.barSpec(request(), 'en', { x: 1, y: 2, width: 3, height: 4 }).anchor).toEqual({
       x: 1,
       y: 2,
@@ -354,20 +403,49 @@ describe('confirmation bar', () => {
     );
   });
 
-  test('renders in a closed shadow root and ignores untrusted (page-synthesized) clicks', () => {
+  test('fails closed when the browser cannot prove the card is visible (R1-2)', () => {
+    vi.stubGlobal('chrome', { runtime: { sendMessage: vi.fn() } });
+    const spec = bar.barSpec(request(), 'en');
+    // jsdom has no popover top layer and no IntersectionObserver v2.
+    expect(bar.renderSensitiveBar(spec)).toBe(false);
+    expect(document.body.children).toHaveLength(0);
+  });
+
+  test('renders in a closed, unlabeled top-layer host and ignores untrusted clicks', () => {
     const sendMessage = vi.fn(async () => {});
     vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    const spec = bar.barSpec(request(), 'en');
-    spec.expiresAt = Date.now() + 60_000;
-    expect(bar.renderSensitiveBar(spec)).toBe(true);
-    const host = document.getElementById('zylos-sensitive-auth-bar')!;
-    expect(host).toBeTruthy();
-    expect(host.shadowRoot).toBeNull();
-    host.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect(document.body.textContent).not.toContain('Verification');
-    bar.removeSensitiveBar();
-    expect(document.getElementById('zylos-sensitive-auth-bar')).toBeNull();
+    let report: ((entries: unknown[]) => void) | undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          report = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const showPopover = vi.fn();
+    (HTMLElement.prototype as any).showPopover = showPopover;
+    try {
+      const spec = bar.barSpec(request(), 'en');
+      spec.expiresAt = Date.now() + 60_000;
+      expect(bar.renderSensitiveBar(spec)).toBe(true);
+      const host = document.body.lastElementChild as HTMLElement;
+      expect(showPopover).toHaveBeenCalled();
+      expect(host.id).toBe('');
+      expect(host.getAttribute('aria-hidden')).toBe('true');
+      expect(host.shadowRoot).toBeNull();
+      expect(host.style.cssText).toContain('opacity: 1 !important');
+      report?.([{ isVisible: true }]);
+      host.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(document.body.textContent).not.toContain('Verification');
+      bar.removeSensitiveBar();
+      expect(host.isConnected).toBe(false);
+    } finally {
+      delete (HTMLElement.prototype as any).showPopover;
+    }
   });
 
   test('showSensitiveBar fails closed when the bar cannot render', async () => {

@@ -5,7 +5,8 @@
 // a bar rendered next to the page. The owner may allow exactly one bound action,
 // allow the site (an existing revocable, expiring credential rule, created by the
 // caller), or deny. Everything else — deny, timeout, navigation, a different target
-// element, a source/target site mismatch — leaves the action blocked.
+// element — leaves the action blocked. A source/target site mismatch is blocked by
+// default: the card is red and only an explicit one-time allow can lift it.
 //
 // Nothing here ever sees or stores the sensitive value. Audit entries record scope
 // (origin, kind, decision, reason) only.
@@ -112,6 +113,14 @@ export function createSensitiveAuth(
   let grants: OnceGrant[] = [];
   const audit: AuditEntry[] = [];
   let listener = options.onChange;
+  // Callers waiting for the owner's answer to a request (#79 R1-3).
+  type Outcome = AuthDecision | 'expired' | 'invalidated' | 'refused';
+  const waiters = new Map<string, (outcome: Outcome) => void>();
+  const settle = (id: string, outcome: Outcome) => {
+    const resolve = waiters.get(id);
+    waiters.delete(id);
+    resolve?.(outcome);
+  };
 
   const log = (entry: Omit<AuditEntry, 'at'>) => {
     // Scope only: the type cannot carry a value, and callers never pass one.
@@ -123,6 +132,7 @@ export function createSensitiveAuth(
     for (const [id, request] of pending)
       if (request.expiresAt <= t) {
         pending.delete(id);
+        settle(id, 'expired');
         log({
           action: 'invalidate',
           origin: request.targetOrigin,
@@ -134,6 +144,34 @@ export function createSensitiveAuth(
     grants = grants.filter((grant) => grant.expiresAt > t);
   };
 
+  function decideRequest(request: AuthRequest, decision: AuthDecision): DecideResult {
+    const base = { origin: request.targetOrigin, kind: request.target.kind };
+    if (decision === 'deny') {
+      log({ action: 'deny', ...base });
+      return { ok: true, decision, request };
+    }
+    if (request.mismatch && decision === 'site') {
+      // Anti-phishing: a cross-site target never gets a site-wide grant from the card.
+      log({ action: 'blocked', ...base, reason: 'site-mismatch' });
+      return { ok: false, reason: 'mismatch' };
+    }
+    if (decision === 'site' && request.target.kind === 'irreversible') {
+      log({ action: 'blocked', ...base, reason: 'site-scope-not-allowed' });
+      return { ok: false, reason: 'not-allowed' };
+    }
+    if (decision === 'once') {
+      grants = grants.filter((grant) => !sameTarget(grant.target, request.target));
+      grants.push({
+        requestId: request.id,
+        origin: request.targetOrigin,
+        target: request.target,
+        expiresAt: now() + ONCE_GRANT_TTL_MS,
+      });
+      log({ action: 'allow-once', ...base });
+    } else log({ action: 'allow-site', ...base });
+    return { ok: true, decision, request };
+  }
+
   return {
     /** Open a confirmation request; replaces any earlier request for the tab. */
     request(input: RequestInput): AuthRequest | null {
@@ -142,7 +180,10 @@ export function createSensitiveAuth(
       const targetOrigin = originOf(input.target.frameUrl);
       if (!targetOrigin || !originOf(input.target.pageUrl)) return null;
       for (const [id, old] of pending)
-        if (old.target.tabId === input.target.tabId) pending.delete(id);
+        if (old.target.tabId === input.target.tabId) {
+          pending.delete(id);
+          settle(id, 'invalidated');
+        }
       const mismatch = !sourceOrigin || sourceOrigin !== targetOrigin;
       const t = now();
       const request: AuthRequest = {
@@ -182,31 +223,34 @@ export function createSensitiveAuth(
       if (!request || request.nonce !== nonce) return { ok: false, reason: 'unknown' };
       if (request.target.tabId !== tabId) return { ok: false, reason: 'wrong-tab' };
       pending.delete(id);
-      const base = { origin: request.targetOrigin, kind: request.target.kind };
-      if (decision === 'deny') {
-        log({ action: 'deny', ...base });
-        return { ok: true, decision, request };
-      }
-      if (request.mismatch) {
-        // Anti-phishing: a cross-site target is blocked; the bar offers no allow.
-        log({ action: 'blocked', ...base, reason: 'site-mismatch' });
-        return { ok: false, reason: 'mismatch' };
-      }
-      if (decision === 'site' && request.target.kind === 'irreversible') {
-        log({ action: 'blocked', ...base, reason: 'site-scope-not-allowed' });
-        return { ok: false, reason: 'not-allowed' };
-      }
-      if (decision === 'once') {
-        grants = grants.filter((grant) => !sameTarget(grant.target, request.target));
-        grants.push({
-          requestId: request.id,
-          origin: request.targetOrigin,
-          target: request.target,
-          expiresAt: now() + ONCE_GRANT_TTL_MS,
-        });
-        log({ action: 'allow-once', ...base });
-      } else log({ action: 'allow-site', ...base });
-      return { ok: true, decision, request };
+      const result = decideRequest(request, decision);
+      settle(id, result.ok ? result.decision : 'refused');
+      return result;
+    },
+
+    /** Resolves with the owner's answer, or why there is none. */
+    wait(id: string): Promise<Outcome> {
+      if (!pending.has(id)) return Promise.resolve('invalidated');
+      return new Promise((resolve) => {
+        settle(id, 'invalidated');
+        waiters.set(id, resolve);
+      });
+    },
+
+    /** Whether an owner decision is pending on the tab (Agent input must pause). */
+    hasPending(tabId: number) {
+      sweep();
+      for (const request of pending.values()) if (request.target.tabId === tabId) return true;
+      return false;
+    },
+
+    /** Drop everything, for example when the task that asked has ended. */
+    invalidateAll(reason: string) {
+      const tabs = new Set([
+        ...[...pending.values()].map((r) => r.target.tabId),
+        ...grants.map((g) => g.target.tabId),
+      ]);
+      for (const tabId of tabs) this.invalidateTab(tabId, reason);
     },
 
     /** Whether a live one-time grant covers exactly this action. Does not consume. */
@@ -231,6 +275,7 @@ export function createSensitiveAuth(
       for (const [id, request] of pending)
         if (request.target.tabId === tabId) {
           pending.delete(id);
+          settle(id, 'invalidated');
           changed = true;
           log({
             action: 'invalidate',

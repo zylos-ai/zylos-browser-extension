@@ -3,6 +3,9 @@
 export const DEFAULT_SENSITIVE_INPUT_RULE = 'Passwords/OTP require user input; return blocked.';
 
 const MAX_LISTED_SITES = 20;
+// #79 R1-3: the in-page card's answer arrives in the same round's results.
+const INLINE_CONFIRM_RULE =
+  'On SENSITIVE_INPUT the extension may ask the owner in a confirmation card on the page and return their answer with the results: retry the refused action once only if an owner-permission note there allows it; otherwise return blocked.';
 
 const listSites = (sites: readonly string[]) =>
   sites.slice(0, MAX_LISTED_SITES).join(', ') +
@@ -12,7 +15,8 @@ export function sensitiveInputRule(
   otpSites: readonly string[],
   passwordSites: readonly string[] = [],
 ): string {
-  if (!otpSites.length && !passwordSites.length) return DEFAULT_SENSITIVE_INPUT_RULE;
+  if (!otpSites.length && !passwordSites.length)
+    return `Passwords/OTP require user input. ${INLINE_CONFIRM_RULE}`;
   const password = passwordSites.length
     ? 'Passwords and key fields require user input, except that the owner allowed Agent ' +
       'password entry in the extension panel for these site rules: ' +
@@ -29,7 +33,7 @@ export function sensitiveInputRule(
       'Never guess, generate, reuse an old code or try several codes; do not use keypress in OTP ' +
       'fields. '
     : 'One-time codes (OTP) also require user input. ';
-  return password + otp + 'On SENSITIVE_INPUT or anywhere else, return blocked.';
+  return password + otp + INLINE_CONFIRM_RULE;
 }
 
 /** Replace the default rule in the decision guide; fail closed if it drifted. */
@@ -70,7 +74,7 @@ export function credentialNote(
  * `credentialNote`. Never carries a value; only origin, kind and decision.
  */
 export function inlineConfirmNote(
-  status: 'requested' | 'blocked' | 'allowed-once' | 'allowed-site' | 'declined',
+  status: 'allowed-once' | 'allowed-site' | 'declined' | 'unanswered',
   origin: string,
   kind: 'otp' | 'password' | 'irreversible',
 ) {
@@ -81,14 +85,12 @@ export function inlineConfirmNote(
         ? 'this one-time code field'
         : 'this password/key field';
   const note =
-    status === 'requested'
-      ? `The extension refused ${what} on ${origin} and asked the owner in a confirmation bar on the page. Do not retry until the owner decides; if you return blocked, tell the owner to answer the bar on the page.`
-      : status === 'blocked'
-        ? `The extension blocked ${what} on ${origin}: the field or button belongs to a different site than the task page (possible phishing). Do not retry; return blocked.`
-        : status === 'allowed-once'
-          ? `The owner allowed ${what} on ${origin} once. Retry exactly that ${kind === 'irreversible' ? 'click' : 'field'} once now${kind === 'irreversible' ? '' : ', only with a value the owner gave you for this task; never guess'}. Any other element, page change or delay needs a new confirmation.`
-          : status === 'allowed-site'
-            ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
-            : `The owner declined ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
+    status === 'unanswered'
+      ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
+      : status === 'allowed-once'
+        ? `The owner allowed ${what} on ${origin} once. Retry exactly that ${kind === 'irreversible' ? 'click' : 'field'} once now${kind === 'irreversible' ? '' : ', only with a value the owner gave you for this task; never guess'}. Any other element, page change or delay needs a new confirmation.`
+        : status === 'allowed-site'
+          ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
+          : `The owner declined or the page closed the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
   return { method: 'owner-permission', permission: 'inline-confirm', status, origin, note };
 }
