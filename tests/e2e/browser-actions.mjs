@@ -3148,9 +3148,13 @@ try {
       (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
     // #79: the refused fill now shows an in-page card and the round waits for the
     // owner's answer, so the sidebar prompt is answered while the round is open.
-    await decision(request, {
+    // Resolve the ref first: find() uses up `request` and moves to the next one.
+    const fieldRef = await ref();
+    // The relay answers /decision with the next round, which now waits for the
+    // owner, so the decision stays in flight while the sidebar is answered.
+    const fillDecision = decision(request, {
       kind: 'actions',
-      actions: [{ method: 'fill', params: { ref: await ref(), text: 'e2e-secret-68' } }],
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-secret-68' } }],
     });
     await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
     const suggestion = (await panelState()).siteAccessSuggestion;
@@ -3166,9 +3170,16 @@ try {
     await shot('e2e68-prompt');
     await previewPanel(`[...document.querySelectorAll('.current-site-credential-request button')]
       .find((b) => /^(Allow 1 day|允许 1 天)$/.test(b.textContent.trim())).click()`);
+    await eventually(
+      async () => ((await panelState()).siteAccess?.credentials ?? []).length > 0,
+      8000,
+    );
     // The sidebar answer settles the in-page card: the round returns at once with
     // the refusal and exactly one owner note (#79 R2-2).
+    const answeredAt = Date.now();
+    await fillDecision;
     request = await nextRound(request);
+    console.log('E2E68 round returned after the sidebar answer in', Date.now() - answeredAt, 'ms');
     const denied = request.request.execution;
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
     const notes = denied.results.filter((result) => result.method === 'owner-permission');

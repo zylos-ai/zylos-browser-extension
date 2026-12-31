@@ -86,7 +86,7 @@ export function inlineConfirmNote(
         : 'this password/key field';
   const note =
     status === 'page-changed'
-      ? `The page changed before the owner answered the confirmation for ${what} on ${origin} (the owner may have completed the step). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
+      ? `The page changed, or the confirmation card for ${what} on ${origin} left the page, before the owner answered (the owner may have completed the step themselves). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
       : status === 'unanswered'
         ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
         : status === 'allowed-once'

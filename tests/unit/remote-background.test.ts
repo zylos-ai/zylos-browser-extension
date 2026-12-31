@@ -2288,6 +2288,44 @@ describe('decision transport background', () => {
     expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
   });
 
+  it('a card that left the page ends the wait with one page-changed note (#79 R3-2)', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      {
+        target: {
+          tabId: 7,
+          pageUrl: 'https://example.com/login',
+          frameUrl: 'https://example.com/login',
+          backendNodeId: 5,
+          kind: 'otp',
+        },
+        label: 'Code',
+      },
+    );
+    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    const bar = messageHandlers.find((h) => h !== internal)!;
+    bar(
+      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'gone' },
+      { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: 'https://example.com/login' },
+      () => {},
+    );
+    await flush();
+    await flush();
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before + 1);
+    const answered = ws.last('agent-request')! as any;
+    const owner = (answered.execution.results as any[]).filter(
+      (r) => r.method === 'owner-permission',
+    );
+    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'page-changed' }]);
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
+  });
+
   it('a sidebar answer settles a pending card with exactly one note (#79 R2-2)', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const ws = await refusedField(

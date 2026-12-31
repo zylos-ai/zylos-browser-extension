@@ -146,12 +146,24 @@ export function renderSensitiveBar(spec: BarSpec) {
     if (tampered || !hit) return;
     tampered = true;
     done();
-    report('deny');
+    report(host.isConnected ? 'deny' : 'gone');
   });
+  // The card can also vanish without touching its parent: a dialog holding it
+  // closes or is removed, or the page replaces body. End the request at once as
+  // "gone" (the owner may have finished the step themselves), #79 R3-2.
+  const gone = () =>
+    !host.isConnected || !host.matches(':popover-open') || card.getClientRects().length === 0;
+  const liveness = setInterval(() => {
+    if (tampered || !gone()) return;
+    tampered = true;
+    done();
+    report('gone');
+  }, 500);
   // Clicks need a pointerdown on the same button after the card armed (#79 R2-5).
   let press: { button: Element; at: number } | null = null;
   const done = () => {
     clearTimeout(timer);
+    clearInterval(liveness);
     cancelAnimationFrame(frame);
     removeEventListener('scroll', schedule, true);
     removeEventListener('resize', schedule);
@@ -210,7 +222,10 @@ export function renderSensitiveBar(spec: BarSpec) {
   }
   const more = button(`${spec.text.details} ▾`, 'text more', (event) => {
     if (!event.isTrusted) return;
-    visibleSince = 0; // Layout changes: re-arm before a decision counts.
+    // Layout changes: restart the arm delay (the observer only reports changes,
+    // so clearing it here would leave every button dead, #79 R3-1).
+    if (visibleSince) visibleSince = performance.now();
+    press = null;
     details.hidden = !details.hidden;
     more.textContent = `${spec.text.details} ${details.hidden ? '▾' : '▴'}`;
     schedule();

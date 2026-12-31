@@ -1117,6 +1117,8 @@ export function startRemoteBackground() {
                     // always reaches the Agent in this round's results; Agent input to
                     // the tab is paused meanwhile (executor). Task end drops the card.
                     sidebarNote = undefined;
+                    // Show the sidebar prompt now, not after the wait (#79 R3-3).
+                    publish();
                     const decided = await waitForConfirm(request.id, request.expiresAt, taskId);
                     const status =
                       decided === 'once'
@@ -2455,7 +2457,7 @@ export function startRemoteBackground() {
     if (
       typeof id !== 'string' ||
       typeof nonce !== 'string' ||
-      (decision !== 'once' && decision !== 'site' && decision !== 'deny')
+      (decision !== 'once' && decision !== 'site' && decision !== 'deny' && decision !== 'gone')
     )
       return false;
     void (async () => {
@@ -2464,6 +2466,12 @@ export function startRemoteBackground() {
       // lives in the task page's top frame; anything else is not the owner's bar.
       const pending = sensitiveAuth.verify(id, nonce, tabId);
       if (!pending || originOf(sender.url ?? '') !== pending.sourceOrigin) return;
+      if (decision === 'gone') {
+        // The card left the page (dialog closed, body replaced): nothing is allowed,
+        // and the Agent is told to take a fresh look (#79 R3-2).
+        sensitiveAuth.cardGone(id, nonce, tabId);
+        return;
+      }
       if (decision === 'site' && !pending.mismatch && pending.target.kind !== 'irreversible') {
         // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
         // Stored before the decision resolves, so the Agent's retry sees it.

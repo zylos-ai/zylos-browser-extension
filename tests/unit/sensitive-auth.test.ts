@@ -123,6 +123,19 @@ describe('sensitive-auth state machine', () => {
     await expect(m.wait('missing')).resolves.toBe('invalidated');
   });
 
+  test('a card that left the page settles as page-changed and grants nothing (R3-2)', async () => {
+    const { m } = machine();
+    const r = m.request({ sourceUrl: page, target: target() })!;
+    const outcome = m.wait(r.id);
+    expect(m.cardGone(r.id, 'forged', 7)).toBe(false);
+    expect(m.cardGone(r.id, r.nonce, 8)).toBe(false);
+    expect(m.hasPending(7)).toBe(true);
+    expect(m.cardGone(r.id, r.nonce, 7)).toBe(true);
+    await expect(outcome).resolves.toBe('navigated');
+    expect(m.allowedOnce(target())).toBe(false);
+    expect(m.audit().at(-1)).toMatchObject({ action: 'invalidate', reason: 'card-gone' });
+  });
+
   test('task end drops every card and unused one-time grant (R1-3)', () => {
     const { m, cleared } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
@@ -478,14 +491,76 @@ describe('confirmation bar', () => {
         expect(sendMessage).not.toHaveBeenCalled();
         attack(host);
         await new Promise((r) => setTimeout(r, 0));
+        // An attribute change is tampering (deny); removal means the card is gone.
         expect(sendMessage).toHaveBeenCalledWith(
-          expect.objectContaining({ id: 'req', nonce: 'n', decision: 'deny' }),
+          expect.objectContaining({
+            id: 'req',
+            nonce: 'n',
+            decision: expect.stringMatching(/^(deny|gone)$/),
+          }),
         );
         expect(host.isConnected).toBe(false);
         document.body.replaceChildren();
       }
     } finally {
       delete (HTMLElement.prototype as any).showPopover;
+    }
+  });
+
+  test('a card that vanishes without a parent mutation reports gone within ~500 ms (R3-2)', async () => {
+    vi.useFakeTimers();
+    const sendMessage = vi.fn(async (_: unknown) => {});
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const proto = Element.prototype as any;
+    const matches = proto.matches;
+    const rects = proto.getClientRects;
+    let rendered = true;
+    proto.matches = function (this: Element, selector: string) {
+      return selector === ':popover-open' ? true : matches.call(this, selector);
+    };
+    proto.getClientRects = function () {
+      return rendered ? [{}] : [];
+    };
+    (HTMLElement.prototype as any).showPopover = vi.fn();
+    try {
+      const cases: [string, () => void][] = [
+        // A dialog holding the card closes: still in the DOM, no box any more.
+        ['holder hidden', () => (rendered = false)],
+        // The page replaces body: the card's parent is not mutated itself.
+        [
+          'body replaced',
+          () =>
+            document.documentElement.replaceChild(document.createElement('body'), document.body),
+        ],
+      ];
+      for (const [, vanish] of cases) {
+        rendered = true;
+        sendMessage.mockClear();
+        const spec = bar.barSpec(request(), 'en');
+        spec.expiresAt = Date.now() + 60_000;
+        expect(bar.renderSensitiveBar(spec)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(sendMessage).not.toHaveBeenCalled();
+        vanish();
+        await vi.advanceTimersByTimeAsync(600);
+        expect(sendMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'req', nonce: 'n', decision: 'gone' }),
+        );
+        bar.removeSensitiveBar();
+        document.body.replaceChildren();
+      }
+    } finally {
+      proto.matches = matches;
+      proto.getClientRects = rects;
+      delete (HTMLElement.prototype as any).showPopover;
+      vi.useRealTimers();
     }
   });
 

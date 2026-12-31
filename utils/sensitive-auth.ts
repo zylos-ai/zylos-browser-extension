@@ -262,6 +262,21 @@ export function createSensitiveAuth(
       return false;
     },
 
+    /** The card left the page before an answer: settle as page-changed, grant nothing. */
+    cardGone(id: string, nonce: string, tabId: number): boolean {
+      const request = this.verify(id, nonce, tabId);
+      if (!request) return false;
+      pending.delete(id);
+      log({
+        action: 'invalidate',
+        origin: request.targetOrigin,
+        kind: request.target.kind,
+        reason: 'card-gone',
+      });
+      settle(id, 'navigated');
+      return true;
+    },
+
     /** Resolves with the owner's answer, or why there is none. */
     wait(id: string): Promise<Outcome> {
       if (!pending.has(id)) return Promise.resolve('invalidated');
