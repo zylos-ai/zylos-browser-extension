@@ -2298,7 +2298,7 @@ test('a hung Chrome call during popup adoption cannot wedge the popup queue (OPE
   await s.executor.release(false);
 });
 
-test('Agent input cannot decide a pending in-page confirmation card (#79 R1-1)', async () => {
+test('Agent input cannot decide a pending in-page confirmation card', async () => {
   const s = await observationSetup();
   const { sensitiveAuth } = await import('../../utils/sensitive-auth');
   const original = chrome.debugger.sendCommand;

@@ -3,7 +3,7 @@
 export const DEFAULT_SENSITIVE_INPUT_RULE = 'Passwords/OTP require user input; return blocked.';
 
 const MAX_LISTED_SITES = 20;
-// #79 R1-3: the in-page card's answer arrives in the same round's results.
+// the in-page card's answer arrives in the same round's results.
 const INLINE_CONFIRM_RULE =
   'On SENSITIVE_INPUT the extension may ask the owner in a confirmation card on the page and return their answer with the results: retry the refused action once only if an owner-permission note there allows it; otherwise return blocked. If a note says the page changed first, take a fresh observation instead.';
 

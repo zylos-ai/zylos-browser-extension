@@ -2592,7 +2592,7 @@ async function executeInternal(
   ): Promise<CdpResults[M]> {
     check();
     // While the owner's in-page confirmation is pending on this tab, no Agent input
-    // reaches it: any click on the card must come from the user (#79 R1-1).
+    // reaches it: any click on the card must come from the user.
     if (method.startsWith('Input.') && sensitiveAuth.hasPending(lease.id))
       fail('SENSITIVE_INPUT', 'Owner confirmation pending on this page; Agent input is paused');
     const tab = await chrome.tabs.get(lease.id);
@@ -2626,7 +2626,7 @@ async function executeInternal(
   ): Promise<any> {
     check();
     // While the owner's in-page confirmation is pending on this tab, no Agent input
-    // reaches it: any click on the card must come from the user (#79 R1-1).
+    // reaches it: any click on the card must come from the user.
     if (method.startsWith('Input.') && sensitiveAuth.hasPending(lease.id))
       fail('SENSITIVE_INPUT', 'Owner confirmation pending on this page; Agent input is paused');
     const tab = await chrome.tabs.get(lease.id);

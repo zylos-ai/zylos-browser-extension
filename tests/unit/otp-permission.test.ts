@@ -299,7 +299,7 @@ describe('Agent instruction switch', () => {
     const { DEFAULT_SENSITIVE_INPUT_RULE, withSensitiveInputRule } =
       await import('../../utils/otp-instructions');
     expect(guide).toContain(DEFAULT_SENSITIVE_INPUT_RULE);
-    // #79 R1-3: even without owner sites, the rule tells the Agent how the in-page
+    // even without owner sites, the rule tells the Agent how the in-page
     // card's answer arrives and that only an allowing note permits one retry.
     const none = withSensitiveInputRule(guide, []);
     expect(none).not.toContain(DEFAULT_SENSITIVE_INPUT_RULE);

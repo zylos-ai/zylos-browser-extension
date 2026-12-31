@@ -587,7 +587,6 @@ export default {
   sensitiveBarAllowSite: '允许此站点',
   sensitiveBarDeny: '不允许',
   sensitiveCardDetails: '详情',
-  sensitiveCardClose: '关闭',
   sensitiveBarHint:
     '“仅这一次”只对这个输入框或按钮生效，{minutes} 分钟后或离开页面即失效；“允许此站点”会允许 Zylos 在该站点填写密码、密钥和验证码 {siteMinutes} 分钟，可在设置中撤销。不会显示或保存具体内容。',
   sensitiveBarHintMismatch:

@@ -222,13 +222,17 @@ export class PageActions {
       else rememberPasswordSecret(command.text);
       // Page focus may sit in another (cross-site) frame by now; write the value
       // into the authorized element itself instead of the focused one.
-      await this.call(element, 'write-sensitive', {
-        text: command.text,
-        replace: command.op === 'fill',
-      });
-      // A one-time in-page confirmation (#79) is spent by this single write.
       const onceTarget = this.authTarget(element, committed?.otp === true ? 'otp' : 'password');
-      if (onceTarget) sensitiveAuth.consume(onceTarget);
+      try {
+        await this.call(element, 'write-sensitive', {
+          text: command.text,
+          replace: command.op === 'fill',
+        });
+      } finally {
+        // A one-time in-page confirmation (#79) is spent by this single write
+        // attempt, even if the call fails after the value was written.
+        if (onceTarget) sensitiveAuth.consume(onceTarget);
+      }
       // Origin-only audit record, kept only once the value was actually written
       // (the executor's last-moment gate can still refuse the write).
       if (element.frame.url)
@@ -850,7 +854,14 @@ export class PageActions {
     // Keyboard input follows focus, which may be held by an inaccessible frame.
     // Fail closed if the top frame or any frame on the focus chain disallows it.
     await this.assertFocusedInput('keypress');
-    if (command.ref) await this.call(await this.resolve(command.ref), 'focus');
+    if (command.ref)
+      await this.call(await this.resolve(command.ref), 'focus').catch((error) => {
+        // Sensitive fields never take Agent key presses, so an in-page confirmation
+        // could not help: return the plain refusal (it tells the Agent to use fill).
+        if ((error as { confirm?: unknown })?.confirm)
+          failSensitive((error as { frameUrl?: string }).frameUrl, error.message, true);
+        throw error;
+      });
     for (const frame of await this.safeFrames()) {
       const focus = await this.query(frame, 'focus');
       if (focus?.focused && focus.sensitive) failSensitive(frame.url);

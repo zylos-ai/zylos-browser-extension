@@ -113,7 +113,7 @@ export function createSensitiveAuth(
   let grants: OnceGrant[] = [];
   const audit: AuditEntry[] = [];
   let listener = options.onChange;
-  // Callers waiting for the owner's answer to a request (#79 R1-3).
+  // Callers waiting for the owner's answer to a request.
   // 'navigated': the page changed before an answer (the owner may have done the step).
   type Outcome = AuthDecision | 'expired' | 'invalidated' | 'navigated' | 'refused';
   const waiters = new Map<string, (outcome: Outcome) => void>();
@@ -239,7 +239,7 @@ export function createSensitiveAuth(
     },
 
     /**
-     * The owner answered in the sidebar instead (#79 R2-2): settle the pending
+     * The owner answered in the sidebar instead: settle the pending
      * OTP/password request for that origin with one outcome and drop its card.
      * Returns whether a request was settled. `site` creates no element grant; the
      * caller stored the sidebar's credential rule.
@@ -260,6 +260,17 @@ export function createSensitiveAuth(
         return true;
       }
       return false;
+    },
+
+    /** Drop live one-time grants for an origin (a later denial wins). */
+    revokeOrigin(origin: string): boolean {
+      const kept = grants.filter((grant) => grant.origin !== origin);
+      const dropped = grants.length - kept.length;
+      for (const grant of grants)
+        if (grant.origin === origin)
+          log({ action: 'invalidate', origin, kind: grant.target.kind, reason: 'denied-later' });
+      grants = kept;
+      return dropped > 0;
     },
 
     /** The card left the page before an answer: settle as page-changed, grant nothing. */

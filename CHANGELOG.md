@@ -17,19 +17,21 @@
   visible for 600 ms; an early click restarts that wait (top-layer popover,
   IntersectionObserver v2 visibility and hit-test checks). The card works over
   a modal dialog; if the page tampers with it, the request ends as a denial;
-  if the card leaves the page (removed, its dialog closes, the body is
-  replaced) the request ends and the Agent is told to take a fresh look.
-  Answering the sidebar prompt instead also answers the card. A one-time grant
-  covers only that element on that page and is spent by one action; deny,
-  timeout, navigation, a different element or the end of the task put it back
-  to blocked; after a navigation the Agent is told to take a fresh look. A
-  field or button from a different site than the task page gets a red card,
-  blocked by default, with only an explicit "Allow once anyway". Clicks on
-  buttons and links whose label looks like registration, ordering, payment or
-  agreeing to terms need the same one-time confirmation (matching is
-  heuristic; coordinate clicks and Enter key presses are not gated). If the
-  card cannot render, the field stays refused with `SENSITIVE_INPUT`; the
-  sidebar switches remain.
+  if the card or the target field leaves the page (removed, its dialog closes,
+  the body is replaced) the request ends and the Agent is told to take a fresh
+  look. A new owner message ends the wait without permission. Answering the
+  sidebar prompt instead also answers the card. A one-time grant covers only
+  that element on that page and is spent by one action; deny, timeout,
+  navigation, a different element, Stop or the end of the task put it back to
+  blocked; after a navigation the Agent is told to take a fresh look. A field
+  or button from a different site than the task page gets a red card, blocked
+  by default, with only an explicit "Allow once anyway" on the card (the
+  sidebar still offers the frame's site, as before). Key presses into these
+  fields are refused without a card. Clicks on buttons and links whose label
+  looks like registration, ordering, payment or agreeing to terms need the
+  same one-time confirmation (matching is heuristic; coordinate clicks and
+  Enter key presses are not gated). If the card cannot render, the field stays
+  refused with `SENSITIVE_INPUT`; the sidebar switches remain.
 
 ## [0.20.4] - 2026-12-18
 

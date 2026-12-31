@@ -3099,8 +3099,31 @@ try {
     await action('open', { url: url + 'far-frame' });
     const field = (await action('find', { selector: 'input[type=password]' })).observation.page
       .matches[0];
-    const denied = await action('fill', { ref: field.ref, text: 'must not type' });
+    // The refusal shows an in-page card and the round waits for the owner;
+    // answer "Don't allow" in the sidebar instead of sitting out the timeout.
+    const fillDecision = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: field.ref, text: 'must not type' } }],
+    });
+    await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
+    const asked = (await panelState()).siteAccessSuggestion;
+    await previewPanel(
+      `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-dismiss', target: asked.target })})`,
+    );
+    const deniedAt = Date.now();
+    await fillDecision;
+    request = await nextRound(request);
+    console.log(
+      'Sensitive refusal answered in the sidebar; round back in',
+      Date.now() - deniedAt,
+      'ms',
+    );
+    const denied = request.request.execution;
     assert.equal(denied.failed, true);
+    assert.deepEqual(
+      denied.results.filter((r) => r.method === 'owner-permission').map((r) => r.status),
+      ['declined'],
+    );
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
     const frameData = (await action('frames')).observation.page;
     const frames = Array.isArray(frameData) ? frameData : frameData.frames;
@@ -3175,7 +3198,7 @@ try {
       8000,
     );
     // The sidebar answer settles the in-page card: the round returns at once with
-    // the refusal and exactly one owner note (#79 R2-2).
+    // the refusal and exactly one owner note.
     const answeredAt = Date.now();
     await fillDecision;
     request = await nextRound(request);

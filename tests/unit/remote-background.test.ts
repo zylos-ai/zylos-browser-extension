@@ -2215,7 +2215,7 @@ describe('decision transport background', () => {
     return ws;
   }
 
-  it('the in-page card gives one answer per refusal and the waiting task receives it (#79 R1-3, R1-5)', async () => {
+  it('the in-page card gives one answer per refusal and the waiting task receives it', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const confirm = {
       target: {
@@ -2248,7 +2248,7 @@ describe('decision transport background', () => {
       url: 'https://example.com/login',
     };
     // A message with the wrong nonce, another tab or another frame decides
-    // nothing, and a "site" answer grants nothing before it is verified (R2-1).
+    // nothing, and a "site" answer grants nothing before it is verified.
     for (const [nonce, from] of [
       ['x', sender],
       [spec.nonce, { ...sender, tab: { id: 8 } }],
@@ -2288,7 +2288,78 @@ describe('decision transport background', () => {
     expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
   });
 
-  it('a card that left the page ends the wait with one page-changed note (#79 R3-2)', async () => {
+  async function cardRefusal() {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const target = {
+      tabId: 7,
+      pageUrl: 'https://example.com/login',
+      frameUrl: 'https://example.com/login',
+      backendNodeId: 5,
+      kind: 'password' as const,
+    };
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      { target, label: 'Password' },
+    );
+    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+    const bar = messageHandlers.find((h) => h !== internal)!;
+    const answer = (decision: string) =>
+      bar(
+        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision },
+        { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: 'https://example.com/login' },
+        () => {},
+      );
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    const notes = () =>
+      ((ws.last('agent-request') as any).execution.results as any[]).filter(
+        (r) => r.method === 'owner-permission',
+      );
+    return { ws, executeScript, target, answer, sensitiveAuth, notes };
+  }
+
+  it('an answer on the card also ends the sidebar prompt, with one note', async () => {
+    const { answer, notes } = await cardRefusal();
+    expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    answer('once');
+    await flush();
+    await flush();
+    expect(notes()).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-once' }]);
+    // Nothing is left in the sidebar to contradict the answer.
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+  });
+
+  it('Stop drops an unused one-time grant, so a new task must ask again', async () => {
+    const { answer, sensitiveAuth, target } = await cardRefusal();
+    answer('once');
+    await flush();
+    await flush();
+    expect(sensitiveAuth.allowedOnce(target)).toBe(true);
+    await ask({ type: 'remote-stop' });
+    await flush();
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    expect(sensitiveAuth.allowedOnce({ ...target, kind: 'otp' })).toBe(false);
+  });
+
+  it('a new owner message ends the wait, removes the card and grants nothing', async () => {
+    const { ws, executeScript, sensitiveAuth, target, notes } = await cardRefusal();
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    expect(sensitiveAuth.hasPending(7)).toBe(true);
+    expect((await ask({ type: 'remote-chat-send', text: 'Use SMS instead' })).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(600);
+    await flush();
+    expect(sensitiveAuth.hasPending(7)).toBe(false);
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    // The card was removed from the page.
+    expect(executeScript).toHaveBeenCalledTimes(2);
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBeGreaterThan(before);
+    expect(notes().filter((n) => n.permission === 'inline-confirm')).toEqual([]);
+  });
+
+  it('a card that left the page ends the wait with one page-changed note', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const ws = await refusedField(
       undefined,
@@ -2326,7 +2397,7 @@ describe('decision transport background', () => {
     expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
   });
 
-  it('a sidebar answer settles a pending card with exactly one note (#79 R2-2)', async () => {
+  it('a sidebar answer settles a pending card with exactly one note', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const ws = await refusedField(
       undefined,

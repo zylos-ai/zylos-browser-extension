@@ -633,7 +633,6 @@ export default {
   sensitiveBarAllowSite: 'Allow this site',
   sensitiveBarDeny: "Don't allow",
   sensitiveCardDetails: 'Details',
-  sensitiveCardClose: 'Close',
   sensitiveBarHint:
     '"Just this once" covers only this field or button and expires in {minutes} min or when you leave the page. "Allow this site" lets Zylos fill passwords, keys and codes on this site for {siteMinutes} min; revoke it in Settings. Values are never shown or saved.',
   sensitiveBarHintMismatch:

@@ -76,7 +76,7 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(target())).toBe(false);
   });
 
-  test('source/target site mismatch: blocked by default, never site-wide, explicit once only (R1-5)', () => {
+  test('source/target site mismatch: blocked by default, never site-wide, explicit once only', () => {
     const { m } = machine();
     const cross = target({ frameUrl: 'https://login-evil.example/frame' });
     const r = m.request({ sourceUrl: page, target: cross })!;
@@ -97,7 +97,7 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce({ ...cross, kind: 'irreversible', backendNodeId: 1 })).toBe(false);
   });
 
-  test('waiters receive the decision, the timeout or the invalidation (R1-3)', async () => {
+  test('waiters receive the decision, the timeout or the invalidation', async () => {
     const { m, advance } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
     expect(m.hasPending(7)).toBe(true);
@@ -118,12 +118,12 @@ describe('sensitive-auth state machine', () => {
     // A wrong-tab answer is not an answer; still pending.
     expect(m.hasPending(7)).toBe(true);
     m.invalidateTab(7, 'navigation');
-    // Navigation is reported as such, so the Agent can take a fresh look (R2-9).
+    // Navigation is reported as such, so the Agent can take a fresh look.
     await expect(refused).resolves.toBe('navigated');
     await expect(m.wait('missing')).resolves.toBe('invalidated');
   });
 
-  test('a card that left the page settles as page-changed and grants nothing (R3-2)', async () => {
+  test('a card that left the page settles as page-changed and grants nothing', async () => {
     const { m } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
     const outcome = m.wait(r.id);
@@ -136,7 +136,17 @@ describe('sensitive-auth state machine', () => {
     expect(m.audit().at(-1)).toMatchObject({ action: 'invalidate', reason: 'card-gone' });
   });
 
-  test('task end drops every card and unused one-time grant (R1-3)', () => {
+  test('a later denial for an origin drops its live one-time grants', () => {
+    const { m } = machine();
+    const r = m.request({ sourceUrl: page, target: target() })!;
+    m.decide(r.id, r.nonce, 'once', 7);
+    expect(m.revokeOrigin('https://other.example')).toBe(false);
+    expect(m.allowedOnce(target())).toBe(true);
+    expect(m.revokeOrigin('https://accounts.example')).toBe(true);
+    expect(m.allowedOnce(target())).toBe(false);
+  });
+
+  test('invalidateAll drops every card and unused one-time grant', () => {
     const { m, cleared } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
     m.decide(r.id, r.nonce, 'once', 7);
@@ -348,6 +358,19 @@ describe('page actions honor only a bound one-time confirmation', () => {
     expect(mouse).toHaveBeenCalledTimes(2);
   });
 
+  test('a key press aimed at a sensitive field is refused without a confirmation', async () => {
+    // Focus is where a sensitive field refuses a key press.
+    const { actions } = setup((action, policy) =>
+      action === 'focus' ? otpField('commit-input', policy) : otpField(action, policy),
+    );
+    vi.spyOn(actions, 'safeFrames').mockResolvedValue([frame] as any);
+    const error = await actions
+      .keypress({ op: 'keypress', key: '1', ref: '@1a2b3c4d-e1' } as any)
+      .catch((e) => e);
+    expect(error.code).toBe('SENSITIVE_INPUT');
+    expect(error.confirm).toBeUndefined();
+  });
+
   test('ordinary clicks are unaffected', async () => {
     const { actions, mouse } = setup((action) =>
       action === 'inspect'
@@ -389,11 +412,11 @@ describe('confirmation bar', () => {
       });
       expect(spec.text.once).toBeTruthy();
       expect(spec.text.hint).toMatch(/60/);
-      // R1-7: the site option says it also covers passwords and keys.
+      // the site option says it also covers passwords and keys.
       expect(spec.text.hint).toMatch(
         locale === 'en' ? /passwords, keys and codes/ : /密码、密钥和验证码/,
       );
-      // R1-6: the site asking is named in the question itself.
+      // the site asking is named in the question itself.
       expect(spec.text.question).toMatch(/Zylos/);
       expect(spec.text.question).toContain('accounts.example');
     }
@@ -417,7 +440,7 @@ describe('confirmation bar', () => {
     );
   });
 
-  test('fails closed when the browser cannot prove the card is visible (R1-2)', () => {
+  test('fails closed when the browser cannot prove the card is visible', () => {
     vi.stubGlobal('chrome', { runtime: { sendMessage: vi.fn() } });
     const spec = bar.barSpec(request(), 'en');
     // jsdom has no popover top layer and no IntersectionObserver v2.
@@ -448,7 +471,7 @@ describe('confirmation bar', () => {
       const host = document.body.lastElementChild as HTMLElement;
       expect(showPopover).toHaveBeenCalled();
       expect(host.id).toBe('');
-      // Reachable by screen readers (R2-8); Agent input is refused separately.
+      // Reachable by screen readers; Agent input is refused separately.
       expect(host.hasAttribute('aria-hidden')).toBe(false);
       expect(host.shadowRoot).toBeNull();
       expect(host.style.cssText).toContain('opacity: 1 !important');
@@ -464,7 +487,109 @@ describe('confirmation bar', () => {
     }
   });
 
-  test('a tampered or removed card ends the request as a denial (R2-7)', async () => {
+  test('page-synthesized clicks on the card buttons decide nothing', async () => {
+    vi.useFakeTimers();
+    const sendMessage = vi.fn(async (_: unknown) => {});
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    let report: ((entries: unknown[]) => void) | undefined;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          report = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    (HTMLElement.prototype as any).showPopover = vi.fn();
+    // Open the shadow root for the test only, so the buttons can be reached.
+    const attach = Element.prototype.attachShadow;
+    let shadow: ShadowRoot | undefined;
+    Element.prototype.attachShadow = function (this: Element, init: ShadowRootInit) {
+      shadow = attach.call(this, { ...init, mode: 'open' });
+      return shadow;
+    };
+    const proto = Element.prototype as any;
+    const matches = proto.matches;
+    proto.matches = function (this: Element, selector: string) {
+      return selector === ':popover-open' ? true : matches.call(this, selector);
+    };
+    const rects = proto.getClientRects;
+    proto.getClientRects = () => [{}];
+    try {
+      const spec = bar.barSpec(request(), 'en');
+      spec.expiresAt = Date.now() + 60_000;
+      expect(bar.renderSensitiveBar(spec)).toBe(true);
+      report?.([{ isVisible: true }]);
+      await vi.advanceTimersByTimeAsync(2000);
+      const buttons = [...shadow!.querySelectorAll('button')];
+      expect(buttons.map((b) => b.textContent)).toEqual(
+        expect.arrayContaining(['Just this once', 'Allow this site', "Don't allow"]),
+      );
+      for (const button of buttons) {
+        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        button.click();
+        button.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 1, clientY: 1 }));
+      }
+      expect(sendMessage).not.toHaveBeenCalled();
+      bar.removeSensitiveBar();
+    } finally {
+      Element.prototype.attachShadow = attach;
+      proto.matches = matches;
+      proto.getClientRects = rects;
+      delete (HTMLElement.prototype as any).showPopover;
+      vi.useRealTimers();
+    }
+  });
+
+  test('the target field leaving the page ends the request as gone', async () => {
+    vi.useFakeTimers();
+    const sendMessage = vi.fn(async (_: unknown) => {});
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    (HTMLElement.prototype as any).showPopover = vi.fn();
+    const proto = Element.prototype as any;
+    const matches = proto.matches;
+    const rects = proto.getClientRects;
+    const box = proto.getBoundingClientRect;
+    proto.matches = function (this: Element, selector: string) {
+      return selector === ':popover-open' ? true : matches.call(this, selector);
+    };
+    proto.getClientRects = () => [{}];
+    proto.getBoundingClientRect = () => new DOMRect(10, 10, 200, 30);
+    const field = document.createElement('input');
+    document.body.append(field);
+    (document as any).elementFromPoint = () => field;
+    try {
+      const spec = bar.barSpec(request(), 'en', { x: 10, y: 10, width: 200, height: 30 });
+      spec.expiresAt = Date.now() + 60_000;
+      expect(bar.renderSensitiveBar(spec)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sendMessage).not.toHaveBeenCalled();
+      // A single-page login removes the field once the owner typed the code.
+      field.remove();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'req', nonce: 'n', decision: 'gone' }),
+      );
+    } finally {
+      proto.matches = matches;
+      proto.getClientRects = rects;
+      proto.getBoundingClientRect = box;
+      delete (document as any).elementFromPoint;
+      delete (HTMLElement.prototype as any).showPopover;
+      vi.useRealTimers();
+    }
+  });
+
+  test('tampering ends the request as a denial; a removed card as gone', async () => {
     const sendMessage = vi.fn(async (_: unknown) => {});
     vi.stubGlobal('chrome', { runtime: { sendMessage } });
     vi.stubGlobal(
@@ -476,10 +601,10 @@ describe('confirmation bar', () => {
     );
     (HTMLElement.prototype as any).showPopover = vi.fn();
     try {
-      for (const attack of [
-        (host: HTMLElement) => host.setAttribute('style', 'opacity:0'),
-        (host: HTMLElement) => host.remove(),
-      ]) {
+      for (const [attack, expected] of [
+        [(host: HTMLElement) => host.setAttribute('style', 'opacity:0'), 'deny'],
+        [(host: HTMLElement) => host.remove(), 'gone'],
+      ] as const) {
         sendMessage.mockClear();
         const spec = bar.barSpec(request(), 'en');
         spec.expiresAt = Date.now() + 60_000;
@@ -496,7 +621,7 @@ describe('confirmation bar', () => {
           expect.objectContaining({
             id: 'req',
             nonce: 'n',
-            decision: expect.stringMatching(/^(deny|gone)$/),
+            decision: expected,
           }),
         );
         expect(host.isConnected).toBe(false);
@@ -507,7 +632,7 @@ describe('confirmation bar', () => {
     }
   });
 
-  test('a card that vanishes without a parent mutation reports gone within ~500 ms (R3-2)', async () => {
+  test('a card that vanishes without a parent mutation reports gone within ~500 ms', async () => {
     vi.useFakeTimers();
     const sendMessage = vi.fn(async (_: unknown) => {});
     vi.stubGlobal('chrome', { runtime: { sendMessage } });

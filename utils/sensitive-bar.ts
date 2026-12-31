@@ -2,7 +2,7 @@
 //
 // `renderSensitiveBar` is injected with chrome.scripting into the top frame's
 // ISOLATED world: page scripts cannot read its variables (the nonce) or reach into
-// its closed shadow root, and button handlers accept trusted user events only.
+// its closed shadow root; see renderSensitiveBar for what counts as an answer.
 // The function must stay self-contained: it is serialized for injection.
 import type { AuthRequest } from './sensitive-auth';
 import { SITE_GRANT_MINUTES } from './sensitive-auth';
@@ -21,7 +21,6 @@ export type BarSpec = {
   text: {
     question: string;
     details: string;
-    close: string;
     source: string;
     target: string;
     input: string;
@@ -51,7 +50,7 @@ export function renderSensitiveBar(spec: BarSpec) {
     'background:transparent!important;z-index:2147483647!important;';
   host.style.cssText = HOST_STYLE;
   host.popover = 'manual';
-  // Not aria-hidden (#79 R2-8): screen readers reach it. The Agent may see it in a
+  // Not aria-hidden: screen readers reach it. The Agent may see it in a
   // snapshot, but the extension refuses all Agent input to the tab meanwhile.
   const root = host.attachShadow({ mode: 'closed' });
   const danger = spec.mode === 'mismatch';
@@ -112,7 +111,7 @@ export function renderSensitiveBar(spec: BarSpec) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let frame = 0;
-  // Clickjacking defenses (#79 R1-2): a decision counts only if the card was
+  // Clickjacking defenses: a decision counts only if the card was
   // actually visible (IntersectionObserver v2: opacity, filters, transforms and
   // occlusion), has been on screen for ARM_MS, the host was not tampered with,
   // and the click landed on the card itself in the top layer.
@@ -131,7 +130,7 @@ export function renderSensitiveBar(spec: BarSpec) {
     { trackVisibility: true, delay: 100, threshold: [1] } as IntersectionObserverInit,
   );
   // A tampered or removed card cannot be answered: end the request at once
-  // (a denial, the safe direction) instead of holding the task (#79 R2-7).
+  // (a denial, the safe direction) instead of holding the task.
   const report = (decision: string) => {
     try {
       void chrome.runtime
@@ -145,21 +144,29 @@ export function renderSensitiveBar(spec: BarSpec) {
     const hit = records.some((r) => r.type === 'attributes') || !host.isConnected;
     if (tampered || !hit) return;
     tampered = true;
+    // Read before done(): done() removes the host. An attribute change on a host
+    // still in the page is tampering (a denial); a removed host is "gone".
+    const decision = host.isConnected ? 'deny' : 'gone';
     done();
-    report(host.isConnected ? 'deny' : 'gone');
+    report(decision);
   });
   // The card can also vanish without touching its parent: a dialog holding it
   // closes or is removed, or the page replaces body. End the request at once as
-  // "gone" (the owner may have finished the step themselves), #79 R3-2.
+  // "gone" (the owner may have finished the step themselves).
+  // The target field going away (a single-page login once the owner typed the
+  // code) also ends it, when the card could find the field on the page.
   const gone = () =>
-    !host.isConnected || !host.matches(':popover-open') || card.getClientRects().length === 0;
+    !host.isConnected ||
+    !host.matches(':popover-open') ||
+    card.getClientRects().length === 0 ||
+    (tracked !== null && !tracked.isConnected);
   const liveness = setInterval(() => {
     if (tampered || !gone()) return;
     tampered = true;
     done();
     report('gone');
   }, 500);
-  // Clicks need a pointerdown on the same button after the card armed (#79 R2-5).
+  // Clicks need a pointerdown on the same button after the card armed.
   let press: { button: Element; at: number } | null = null;
   const done = () => {
     clearTimeout(timer);
@@ -223,7 +230,7 @@ export function renderSensitiveBar(spec: BarSpec) {
   const more = button(`${spec.text.details} ▾`, 'text more', (event) => {
     if (!event.isTrusted) return;
     // Layout changes: restart the arm delay (the observer only reports changes,
-    // so clearing it here would leave every button dead, #79 R3-1).
+    // so clearing it here would leave every button dead).
     if (visibleSince) visibleSince = performance.now();
     press = null;
     details.hidden = !details.hidden;
@@ -234,7 +241,7 @@ export function renderSensitiveBar(spec: BarSpec) {
   card.append(q, row, details);
   root.append(style, highlight, card);
   // A modal <dialog> makes everything outside it inert; live inside the topmost
-  // one so the card stays clickable (#79 R2-3).
+  // one so the card stays clickable.
   const modal = [...document.querySelectorAll('dialog[open]')]
     .filter((d) => {
       try {
@@ -347,7 +354,7 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
       : 'credential';
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
   const label = request.summary || request.targetLabel;
-  // Shown in the question itself (#79 R1-6): the site name is the user's clue.
+  // Shown in the question itself: the site name is the user's clue.
   const host = hostOf(request.targetOrigin) || request.targetOrigin;
   return {
     id: request.id,
@@ -375,7 +382,6 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
               ? t('sensitiveCardAskOtp', { host })
               : t('sensitiveCardAskPassword', { host }),
       details: t('sensitiveCardDetails'),
-      close: t('sensitiveCardClose'),
       source: t('sensitiveBarSource'),
       target: t('sensitiveBarTarget'),
       input: t('sensitiveBarInput'),
