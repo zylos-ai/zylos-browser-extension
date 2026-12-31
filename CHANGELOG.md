@@ -5,14 +5,16 @@
 ### Added
 
 - In-page sensitive-auth confirmation (#79): when the Agent hits an OTP or
-  password field, a bar on the page shows the source site, target site, target
-  field and a value-free summary, with Allow once / Allow this site (60 min,
-  revocable) / Deny. A one-time grant covers only that element on that page and
+  password field, a small card appears next to that field asking whether to let
+  the Agent fill it, with Allow once / Allow this site (60 min, revocable) /
+  Deny; source site, target site, target field and a value-free summary are
+  under "Details". A one-time grant covers only that element on that page and
   is spent by one action; deny, timeout, navigation or a different element put
-  it back to blocked. A field from a different site than the task page is shown
-  in red and blocked. Irreversible clicks (register, place order, pay, agree to
-  terms) need a one-time confirmation in the same bar. If the bar cannot render,
-  the field stays refused with `SENSITIVE_INPUT`; the sidebar switches remain.
+  it back to blocked. A field from a different site than the task page gets a
+  red card and is blocked. Irreversible clicks (register, place order, pay,
+  agree to terms) need a one-time confirmation on the same card. If the card
+  cannot render, the field stays refused with `SENSITIVE_INPUT`; the sidebar
+  switches remain.
 
 ## [0.20.4] - 2026-12-18
 
