@@ -136,6 +136,8 @@ export const remoteStateSchema = z.object({
     .object({
       target: currentSiteTargetSchema,
       mode: z.enum(['read-only', 'interactive']).optional(),
+      // Human-readable summary of the blocked task action, without page contents.
+      action: z.string().max(160).optional(),
       // A password/key/OTP field was refused on this page (#68).
       sensitive: z.literal(true).optional(),
       // The exact origin of the frame whose field was refused; may differ from

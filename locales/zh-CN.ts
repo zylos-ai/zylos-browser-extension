@@ -1,5 +1,10 @@
 export default {
   siteAccess: '站点权限',
+  currentSiteConfirmTitle: '确认本次站点权限',
+  currentSiteConfirmAction: 'Agent 请求继续执行：{action}',
+  currentSiteConfirmSource: '来源站点',
+  currentSiteConfirmTarget: '目标站点',
+  currentSiteConfirmMode: '请求权限',
   currentSiteAccess: '当前站点权限',
   currentSiteMoreSettings: '更多设置',
   currentSiteReadOnlyShortTerm: '只读 1 天',

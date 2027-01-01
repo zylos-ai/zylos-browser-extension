@@ -296,6 +296,34 @@ export function CurrentSiteAccess({
               )}
             </p>
           )}
+          {matchedSuggestion && (
+            <div
+              className="current-site-inline-confirm"
+              role="alertdialog"
+              aria-label={t('currentSiteConfirmTitle')}
+            >
+              <strong>{t('currentSiteConfirmTitle')}</strong>
+              <p>
+                {t('currentSiteConfirmAction', {
+                  action: matchedSuggestion.action || t('currentSiteAccess'),
+                })}
+              </p>
+              <dl>
+                <dt>{t('currentSiteConfirmSource')}</dt>
+                <dd>{matchedSuggestion.target.origin}</dd>
+                <dt>{t('currentSiteConfirmTarget')}</dt>
+                <dd>{matchedSuggestion.target.origin}</dd>
+                <dt>{t('currentSiteConfirmMode')}</dt>
+                <dd>
+                  {t(
+                    suggestedMode === 'interactive'
+                      ? 'siteAccessInteractive'
+                      : 'siteAccessReadOnly',
+                  )}
+                </dd>
+              </dl>
+            </div>
+          )}
           <div className="current-site-access-quick">
             {blocked &&
               quickReadOnlyOptions.map(([label, durationMinutes]) => (

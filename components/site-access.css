@@ -375,3 +375,17 @@
 .site-credential-add {
   margin: 8px 0 12px;
 }
+
+.current-site-inline-confirm {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-base-300, #d1d5db);
+  border-left: 3px solid #2563eb;
+  border-radius: 8px;
+  background: var(--color-base-100, #fff);
+}
+.current-site-inline-confirm strong { display: block; margin-bottom: 4px; }
+.current-site-inline-confirm p { margin: 0 0 8px; }
+.current-site-inline-confirm dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 12px; }
+.current-site-inline-confirm dt { color: #6b7280; }
+.current-site-inline-confirm dd { margin: 0; overflow-wrap: anywhere; }

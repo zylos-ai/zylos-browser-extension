@@ -2,6 +2,11 @@ import type zh from './zh-CN';
 
 export default {
   siteAccess: 'Site permissions',
+  currentSiteConfirmTitle: 'Confirm site access for this task',
+  currentSiteConfirmAction: 'Agent requests permission to continue: {action}',
+  currentSiteConfirmSource: 'Source site',
+  currentSiteConfirmTarget: 'Target site',
+  currentSiteConfirmMode: 'Requested access',
   currentSiteAccess: 'Current site access',
   currentSiteMoreSettings: 'More settings',
   currentSiteReadOnlyShortTerm: 'Read only for 1 day',

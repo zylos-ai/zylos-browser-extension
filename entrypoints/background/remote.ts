@@ -1048,6 +1048,7 @@ export function startRemoteBackground() {
               state.siteAccessSuggestion = {
                 target: { ...target, connection },
                 mode: denial.requiredMode,
+                action: method,
               };
             } else if (
               ((error as { code?: string })?.code === 'SENSITIVE_INPUT' ||
