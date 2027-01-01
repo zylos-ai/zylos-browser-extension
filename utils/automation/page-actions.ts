@@ -58,7 +58,7 @@ function fail(code: string, message = code): never {
 // only that refusal may suggest a credential grant to the owner. A focus-chain
 // refusal (keypress, Tab) can name any frame that grabbed focus.
 // `confirm` (#79) carries the value-free binding for the in-page confirmation card.
-export type SensitiveConfirm = { target: AuthTarget; label: string };
+export type SensitiveConfirm = { target: AuthTarget; label: string; summary?: string };
 function failSensitive(
   frameUrl: string | undefined,
   message = 'SENSITIVE_INPUT',
@@ -114,6 +114,29 @@ export class PageActions {
   private allowedOnce(element: Element, kind: SensitiveKind) {
     const target = this.authTarget(element, kind);
     return !!target && sensitiveAuth.allowedOnce(target);
+  }
+  private irreversibleLabel(state: any): string | undefined {
+    const text = [state?.text, state?.ariaLabel, state?.title].filter(Boolean).join(' ').trim();
+    if (
+      !text ||
+      !/(submit|pay|purchase|buy|delete|remove|publish|send|transfer|place order|付款|支付|购买|下单|删除|移除|发布|发送|转账|确认订单)/i.test(
+        text,
+      )
+    )
+      return undefined;
+    return text.slice(0, 120);
+  }
+  private async requireActionConfirmation(element: Element) {
+    const state = await this.call(element, 'inspect');
+    const label = this.irreversibleLabel(state);
+    if (!label) return;
+    const target = this.authTarget(element, 'action');
+    if (!target || sensitiveAuth.allowedOnce(target)) return;
+    failSensitive(element.frame.url, 'ACTION_CONFIRMATION_REQUIRED', false, {
+      target,
+      label,
+      summary: label,
+    });
   }
   private auditFrame(frame: Frame, action: string, allowed: boolean) {
     if (!frame.url) return;
@@ -742,6 +765,7 @@ export class PageActions {
     if (ref && (await this.inspect(ref))?.disabled) fail('ELEMENT_DISABLED');
   }
   async click(target: Target, button = 'left', count = 1, modifiers?: string[]) {
+    if (target.ref) await this.requireActionConfirmation(await this.resolve(target.ref));
     await this.assertTargetAction(target, 'click');
     await this.assertEnabled(target.ref);
     for (let n = 1; n <= count; n++) {

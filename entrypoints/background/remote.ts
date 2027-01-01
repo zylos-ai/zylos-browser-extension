@@ -1050,10 +1050,10 @@ export function startRemoteBackground() {
                 mode: denial.requiredMode,
               };
             } else if (
-              (error as { code?: string })?.code === 'SENSITIVE_INPUT' &&
-              // Only a refusal of the field the Agent addressed (#68 R3 P2-C); a
-              // focus-chain refusal may name a third-party frame that took focus.
-              (error as { targetField?: unknown }).targetField === true &&
+              ((error as { code?: string })?.code === 'SENSITIVE_INPUT' ||
+                (error as { code?: string })?.code === 'ACTION_CONFIRMATION_REQUIRED') &&
+              ((error as { targetField?: unknown }).targetField === true ||
+                !!(error as { confirm?: unknown }).confirm) &&
               bound &&
               taskId === loop.taskId &&
               connection === siteConnection()
@@ -1069,6 +1069,7 @@ export function startRemoteBackground() {
               const frameOrigin = (typeof frameUrl === 'string' && pageUrl(frameUrl)?.origin) || '';
               const fieldUrl = frameOrigin ? (frameUrl as string) : page?.url;
               if (
+                (error as { targetField?: unknown }).targetField === true &&
                 page &&
                 fieldUrl &&
                 bound.id === page.tabId &&

@@ -10,7 +10,7 @@
 //
 // Nothing here ever sees or stores the sensitive value.
 
-export type SensitiveKind = 'otp' | 'password';
+export type SensitiveKind = 'otp' | 'password' | 'action';
 export type AuthDecision = 'once' | 'site' | 'deny';
 
 /** The single action a one-time grant is bound to. */

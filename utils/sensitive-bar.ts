@@ -211,7 +211,12 @@ export function renderSensitiveBar(spec: BarSpec) {
     button(spec.text.once, 'text danger', choose('once'));
   } else {
     button(spec.text.once, 'primary', choose('once'));
-    if (spec.mode === 'credential') button(spec.text.site, '', choose('site'));
+    if (
+      spec.mode === 'credential' &&
+      !spec.text.content.includes('Action summary') &&
+      !spec.text.content.includes('动作摘要')
+    )
+      button(spec.text.site, '', choose('site'));
     button(spec.text.deny, 'text', choose('deny'));
   }
   const more = button(`${spec.text.details} ▾`, 'text more', (event) => {
@@ -263,9 +268,10 @@ export function removeSensitiveBar() {
   return true;
 }
 
-const KIND_CONTENT: Record<'otp' | 'password', TranslationKey> = {
+const KIND_CONTENT: Record<'otp' | 'password' | 'action', TranslationKey> = {
   otp: 'sensitiveBarContentOtp',
   password: 'sensitiveBarContentPassword',
+  action: 'sensitiveBarContentAction',
 };
 
 const hostOf = (origin: string) => {
@@ -299,9 +305,13 @@ export function barSpec(request: AuthRequest, locale: Locale): BarSpec {
               source: hostOf(request.sourceOrigin) || '-',
               action: kind === 'otp' ? t('sensitiveActionOtp') : t('sensitiveActionPassword'),
             })
-          : kind === 'otp'
-            ? t('sensitiveCardAskOtp', { host })
-            : t('sensitiveCardAskPassword', { host }),
+          : kind === 'action'
+            ? t('sensitiveCardAskAction', {
+                action: request.targetLabel || t('sensitiveActionAction'),
+              })
+            : kind === 'otp'
+              ? t('sensitiveCardAskOtp', { host })
+              : t('sensitiveCardAskPassword', { host }),
       details: t('sensitiveCardDetails'),
       source: t('sensitiveBarSource'),
       target: t('sensitiveBarTarget'),
@@ -319,7 +329,7 @@ export function barSpec(request: AuthRequest, locale: Locale): BarSpec {
       source: request.sourceOrigin || '-',
       target: request.targetOrigin,
       input: request.targetLabel || t(KIND_CONTENT[kind]),
-      content: t(KIND_CONTENT[kind]),
+      content: kind === 'action' ? request.summary || t(KIND_CONTENT[kind]) : t(KIND_CONTENT[kind]),
     },
   };
 }

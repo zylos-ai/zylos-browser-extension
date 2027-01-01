@@ -638,4 +638,7 @@ export default {
   sensitiveCardAllowAnyway: 'Allow once anyway',
   sensitiveActionOtp: 'Enter the one-time code',
   sensitiveActionPassword: 'Enter the password',
+  sensitiveCardAskAction: 'Allow Zylos to perform “{action}”?',
+  sensitiveBarContentAction: 'Action summary (private content hidden)',
+  sensitiveActionAction: 'perform the page action',
 } satisfies Record<keyof typeof zh, string>;

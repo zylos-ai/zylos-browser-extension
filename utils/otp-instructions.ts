@@ -83,9 +83,14 @@ export function inlineConfirmNote(
     | 'withdrawn'
     | 'tab-not-visible',
   origin: string,
-  kind: 'otp' | 'password',
+  kind: 'otp' | 'password' | 'action',
 ) {
-  const what = kind === 'otp' ? 'this one-time code field' : 'this password/key field';
+  const what =
+    kind === 'otp'
+      ? 'this one-time code field'
+      : kind === 'action'
+        ? 'this page action'
+        : 'this password/key field';
   const note =
     status === 'tab-not-visible'
       ? `${what[0]!.toUpperCase()}${what.slice(1)} on ${origin} is in a tab the owner is not looking at, so no confirmation card could be shown. Ask the owner to open that tab, then retry the field once; return blocked if you cannot continue without it.`
@@ -96,7 +101,7 @@ export function inlineConfirmNote(
           : status === 'unanswered'
             ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
             : status === 'allowed-once'
-              ? `The owner allowed ${what} on ${origin} once. Retry exactly that field once now, only with a value the owner gave you for this task; never guess. Any other element, page change or delay needs a new confirmation.`
+              ? `The owner allowed ${what} on ${origin} once. Retry exactly that bound action once now. Any other element, page change or delay needs a new confirmation.`
               : status === 'allowed-site'
                 ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
                 : `The owner declined, or the page removed or tampered with the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;

@@ -592,4 +592,7 @@ export default {
   sensitiveCardAllowAnyway: '仍允许一次',
   sensitiveActionOtp: '填入验证码',
   sensitiveActionPassword: '填入密码',
+  sensitiveCardAskAction: '允许 Zylos 执行“{action}”？',
+  sensitiveBarContentAction: '动作摘要（不含私密内容）',
+  sensitiveActionAction: '执行页面动作',
 };
