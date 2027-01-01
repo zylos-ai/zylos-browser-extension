@@ -338,6 +338,8 @@ function fixture(url, port) {
     <div class="cards"><div class="card"><span class="tag">READING</span><h2>Product overview</h2><p>Reviewing the current page</p><div class="bar"></div></div><div class="card"><span class="tag">COMPARING</span><h2>Key features</h2><p>Collecting useful details</p><div class="bar" style="animation-delay:-1s"></div></div></div>`;
   if (url.startsWith('/far-frame'))
     return `<!doctype html><title>Offscreen iframe</title><input type="password" value="fixture-password" aria-label="Password"><input id="otp" autocomplete="one-time-code" value="987654" aria-label="One-time code"><div style="height:2400px">Top</div><iframe style="width:450px;height:250px" src="http://localhost:${port}/frame"></iframe>`;
+  if (url.startsWith('/card-page'))
+    return `<!doctype html><title>Card page</title><style>body{margin:0;height:3000px}#field{position:absolute;left:12px;top:12px}#play{position:fixed;left:40px;top:300px;width:200px;height:60px}</style><input id="field" type="password" aria-label="Card password"><button id="play" data-clicks="0" onclick="this.dataset.clicks=String(+this.dataset.clicks+1)">Play video</button><script>window.moveFieldUnder=(x,y)=>{const f=document.querySelector('#field');f.style.left=x+'px';f.style.top=(y+scrollY)+'px';dispatchEvent(new Event('scroll'));dispatchEvent(new Event('resize'))};</script>`;
   if (url.startsWith('/login-host'))
     return `<!doctype html><title>Embedded login</title><h1>Host page</h1><iframe style="width:450px;height:200px" src="http://localhost:${port}/login-frame"></iframe>`;
   if (url.startsWith('/login-frame'))
@@ -3358,6 +3360,134 @@ try {
     }
   });
 
+  await check('in-page card: fixed corner, real click rules, once and deny (#79)', async () => {
+    let request = await askLoop('Loop: fill a password after the in-page card');
+    const action = async (method, params = {}) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+    await action('open', { url: url + 'card-page' });
+    const { targetInfos } = await cdp('Target.getTargets');
+    const pageTarget = targetInfos.find((t) => t.type === 'page' && t.url.includes('card-page'));
+    const { sessionId: page } = await cdp('Target.attachToTarget', {
+      targetId: pageTarget.targetId,
+      flatten: true,
+    });
+    const pageEval = async (expression) =>
+      (await cdp('Runtime.evaluate', { expression, returnByValue: true }, page)).result.value;
+    // Card buttons live in a closed shadow root: reach them through a piercing DOM read.
+    const cardButtons = async () => {
+      const { root } = await cdp('DOM.getDocument', { depth: -1, pierce: true }, page);
+      const found = {};
+      const walk = (node) => {
+        if (node.nodeName === 'BUTTON') {
+          const text = (node.children || []).map((c) => c.nodeValue || '').join('');
+          found[text] = node.nodeId;
+        }
+        for (const child of [...(node.children || []), ...(node.shadowRoots || [])]) walk(child);
+      };
+      walk(root);
+      const boxes = {};
+      for (const [text, nodeId] of Object.entries(found)) {
+        const { model } = await cdp('DOM.getBoxModel', { nodeId }, page);
+        const [x1, y1, , , x3, y3] = model.border;
+        boxes[text] = { x: (x1 + x3) / 2, y: (y1 + y3) / 2 };
+      }
+      return boxes;
+    };
+    const realClick = async ({ x, y }) => {
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+        await cdp(
+          'Input.dispatchMouseEvent',
+          { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 },
+          page,
+        );
+    };
+    const cardShown = () => pageEval("!!document.querySelector('[popover]')");
+    const ref = async () =>
+      (await action('find', { selector: '#field' })).observation.page.matches[0].ref;
+
+    // 1. Just this once.
+    let fieldRef = await ref();
+    let fill = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-secret-79' } }],
+    });
+    await eventually(cardShown, 8000);
+    const first = await cardButtons();
+    const once = first['Just this once'] ?? first['仅这一次'];
+    assert.ok(once, JSON.stringify(first));
+    const { w, h } = await pageEval('({ w: innerWidth, h: innerHeight })');
+    // Fixed in the bottom-right corner, not next to the field at the top left.
+    assert.ok(once.x > w / 2 && once.y > h / 2, JSON.stringify({ once, w, h }));
+    // An early real click (before the card is armed) decides nothing.
+    await realClick(once);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await cardShown(), true, 'an early click must not answer the card');
+    // The page moves the field under the pointer and fires scroll/resize: the card stays put.
+    await pageEval(`moveFieldUnder(${Math.round(once.x)}, ${Math.round(once.y)})`);
+    await new Promise((r) => setTimeout(r, 300));
+    const moved = await cardButtons();
+    assert.deepEqual(moved['Just this once'] ?? moved['仅这一次'], once, 'card must not move');
+    console.log('E2E79 card fixed at', JSON.stringify(once), 'after the field moved');
+    await pageEval("document.querySelector('#field').style.cssText=''");
+    // Armed now (early click and resize restarted the wait): a real click is accepted.
+    await new Promise((r) => setTimeout(r, 1200));
+    await realClick(once);
+    await fill;
+    request = await nextRound(request);
+    let notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
+    console.log('E2E79 once notes:', JSON.stringify(notes.map((n) => n.status)));
+    assert.deepEqual(
+      notes.map((n) => n.status),
+      ['allowed-once'],
+    );
+    assert.equal(await pageEval("document.querySelector('#play').dataset.clicks"), '0');
+    const filled = await action('fill', { ref: await ref(), text: 'e2e-secret-79' });
+    assert.equal(filled.failed, false, JSON.stringify(filled.results));
+    assert.equal(await pageEval("document.querySelector('#field').value"), 'e2e-secret-79');
+    console.log('E2E79 just this once: filled');
+
+    // 2. Don't allow: the one-time grant was spent, so the card asks again.
+    await pageEval("document.querySelector('#field').value=''");
+    fieldRef = await ref();
+    fill = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill' } }],
+    });
+    await eventually(cardShown, 8000);
+    const second = await cardButtons();
+    // A press that started before the card armed and is released after it does
+    // not count: the press must come after the arm delay too.
+    const early = second['Just this once'] ?? second['仅这一次'];
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...early, button: 'none' }, page);
+    await cdp(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', ...early, button: 'left', clickCount: 1 },
+      page,
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    await cdp(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', ...early, button: 'left', clickCount: 1 },
+      page,
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await cardShown(), true, 'a press from before arming must not answer the card');
+    await realClick(second["Don't allow"] ?? second['不允许']);
+    await fill;
+    request = await nextRound(request);
+    notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
+    console.log('E2E79 deny notes:', JSON.stringify(notes.map((n) => n.status)));
+    assert.deepEqual(
+      notes.map((n) => n.status),
+      ['declined'],
+    );
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    console.log("E2E79 don't allow: not filled");
+    await finishLoop(request, 'Card checks done');
+  });
   await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {
     let request = await askLoop('Loop: fill a password in an embedded login frame');
     const action = async (method, params = {}) => {

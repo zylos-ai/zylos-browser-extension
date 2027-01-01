@@ -10,12 +10,7 @@ import {
   sitePasswordAllowed,
 } from '../site-access';
 import { rememberOtpSecret, rememberPasswordSecret } from '../otp-secrets';
-import {
-  irreversibleLabel,
-  sensitiveAuth,
-  type AuthTarget,
-  type SensitiveKind,
-} from '../sensitive-auth';
+import { sensitiveAuth, type AuthTarget, type SensitiveKind } from '../sensitive-auth';
 import { clickCopy, domAction } from './injected-functions';
 import { looksLikeSecret } from './network-observation';
 import pageQuery from './injected/page-query.js?raw';
@@ -62,18 +57,8 @@ function fail(code: string, message = code): never {
 // `targetField` marks a refusal of the element the Agent's fill/type addressed:
 // only that refusal may suggest a credential grant to the owner. A focus-chain
 // refusal (keypress, Tab) can name any frame that grabbed focus.
-// `confirm` (#79) carries the value-free binding for the in-page confirmation bar.
-export type AnchorRect = { x: number; y: number; width: number; height: number };
-export type SensitiveConfirm = { target: AuthTarget; label: string; rect?: AnchorRect };
-// Only a top-frame element's document rect can anchor the card; others use the corner.
-const anchorOf = (element: Element, state: any): AnchorRect | undefined => {
-  const r = state?.rect;
-  return !element.frame.parentId &&
-    r &&
-    [r.x, r.y, r.width, r.height].every((v: unknown) => typeof v === 'number' && isFinite(v))
-    ? { x: r.x, y: r.y, width: r.width, height: r.height }
-    : undefined;
-};
+// `confirm` (#79) carries the value-free binding for the in-page confirmation card.
+export type SensitiveConfirm = { target: AuthTarget; label: string };
 function failSensitive(
   frameUrl: string | undefined,
   message = 'SENSITIVE_INPUT',
@@ -86,7 +71,14 @@ function failSensitive(
   if (confirm) Object.defineProperty(error, 'confirm', { value: confirm, enumerable: false });
   throw error;
 }
-const targetInputActions = ['focus', 'prepare-input', 'commit-input', 'write-sensitive'];
+// `read-input-state` runs first when compatibility-mode input recovery is on.
+const targetInputActions = [
+  'focus',
+  'read-input-state',
+  'prepare-input',
+  'commit-input',
+  'write-sensitive',
+];
 const mask = (values: string[] = []) =>
   values.reduce((n, v) => n | ({ Alt: 1, Control: 2, Meta: 4, Shift: 8 }[v] || 0), 0);
 export class PageActions {
@@ -116,6 +108,7 @@ export class PageActions {
       frameUrl: element.frame.url,
       backendNodeId: element.backendNodeId,
       kind,
+      ...(element.frame.sessionId ? { sessionId: element.frame.sessionId } : {}),
     };
   }
   private allowedOnce(element: Element, kind: SensitiveKind) {
@@ -309,18 +302,17 @@ export class PageActions {
         const target = targetField ? this.authTarget(element, kind) : null;
         // A refused field while a one-time grant is live means the target changed:
         // drop the grant so nothing carries over to another element (#79).
-        if (this.io.tabId !== undefined && sensitiveAuth.hasGrantFor(this.io.tabId, kind))
+        if (this.io.tabId !== undefined && sensitiveAuth.hasGrantFor(this.io.tabId))
           sensitiveAuth.invalidateTab(this.io.tabId, 'target-changed');
         const state = targetField
           ? await this.call(element, 'inspect').catch(() => undefined)
           : undefined;
         const label = String(state?.label || state?.ariaLabel || state?.title || '').slice(0, 80);
-        const rect = anchorOf(element, state);
         failSensitive(
           element.frame.url,
           message,
           targetField,
-          target ? { target, label, ...(rect ? { rect } : {}) } : undefined,
+          target ? { target, label } : undefined,
         );
       }
       fail('ELEMENT_ERROR', message);
@@ -749,35 +741,9 @@ export class PageActions {
   async assertEnabled(ref?: string) {
     if (ref && (await this.inspect(ref))?.disabled) fail('ELEMENT_DISABLED');
   }
-  // Irreversible clicks (#79): the Agent may prepare everything up to the button,
-  // but the click itself needs the owner's explicit one-time confirmation.
-  private async irreversibleGate(target: Target): Promise<AuthTarget | null> {
-    if (!target.ref) return null;
-    const element = await this.resolve(target.ref);
-    const state = await this.call(element, 'inspect');
-    const label = irreversibleLabel(state);
-    if (!label) return null;
-    const bound = this.authTarget(element, 'irreversible');
-    if (bound && sensitiveAuth.allowedOnce(bound)) return bound;
-    failSensitive(
-      element.frame.url,
-      'SENSITIVE_INPUT: irreversible action requires owner confirmation',
-      true,
-      bound
-        ? {
-            target: bound,
-            label,
-            ...(anchorOf(element, state) ? { rect: anchorOf(element, state) } : {}),
-          }
-        : undefined,
-    );
-  }
   async click(target: Target, button = 'left', count = 1, modifiers?: string[]) {
     await this.assertTargetAction(target, 'click');
     await this.assertEnabled(target.ref);
-    const confirmed = await this.irreversibleGate(target);
-    // Spent before the native press, so a failed or repeated click cannot replay it.
-    if (confirmed) sensitiveAuth.consume(confirmed);
     for (let n = 1; n <= count; n++) {
       for (let attempt = 0; ; attempt++) {
         const point = await this.point(target);

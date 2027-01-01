@@ -48,13 +48,10 @@ function domAction(action, option, policy) {
       text: (this.innerText || this.textContent || '').slice(0, 4000),
       ariaLabel: this.getAttribute('aria-label')?.slice(0, 512),
       title: this.getAttribute('title')?.slice(0, 512),
-      // Value-free label/type, used to recognize irreversible clicks (#79).
+      // Value-free field label, shown under the confirmation card's details (#79).
       label: this.labels?.[0]
         ? (this.labels[0].innerText || this.labels[0].textContent || '').slice(0, 512)
         : undefined,
-      inputType: this.tagName === 'INPUT' ? String(this.type || '').toLowerCase() : undefined,
-      // Document coordinates, used to anchor the confirmation card (#79).
-      rect: { x: r.x + view.scrollX, y: r.y + view.scrollY, width: r.width, height: r.height },
       href:
         /^(A|AREA)$/.test(this.tagName) && typeof this.href === 'string' && this.href.length <= 4000
           ? this.href

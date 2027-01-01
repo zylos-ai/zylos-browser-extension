@@ -123,6 +123,7 @@ import {
   diagnosticNavigationRevision,
   browserPageVersion,
   controlLossRevision,
+  sensitiveTargetState,
   initializeExecutor,
   networkObservationState,
   setNetworkObservationAllowed,
@@ -201,7 +202,12 @@ import {
   signOut as workspaceSignOut,
 } from '../../utils/workspace/sign-in';
 import { credentialNote, inlineConfirmNote } from '../../utils/otp-instructions';
-import { SITE_GRANT_MINUTES, originOf, sensitiveAuth } from '../../utils/sensitive-auth';
+import {
+  SITE_GRANT_MINUTES,
+  originOf,
+  sensitiveAuth,
+  type AuthRequest,
+} from '../../utils/sensitive-auth';
 import {
   SENSITIVE_BAR_MESSAGE,
   barSpec,
@@ -1059,12 +1065,10 @@ export function startRemoteBackground() {
                 checkedPage ?? (await currentSiteDocument(bound.windowId).catch(() => null));
               let sidebarNote: ReturnType<typeof credentialNote> | undefined;
               const confirm = (error as { confirm?: SensitiveConfirm }).confirm;
-              const irreversible = confirm?.target.kind === 'irreversible';
               const frameUrl = (error as { frameUrl?: unknown }).frameUrl;
               const frameOrigin = (typeof frameUrl === 'string' && pageUrl(frameUrl)?.origin) || '';
               const fieldUrl = frameOrigin ? (frameUrl as string) : page?.url;
               if (
-                !irreversible &&
                 page &&
                 fieldUrl &&
                 bound.id === page.tabId &&
@@ -1089,10 +1093,22 @@ export function startRemoteBackground() {
                 // Only when the in-page card below cannot answer: one note per refusal.
                 sidebarNote = credentialNote('requested', frameOrigin || target.origin);
               }
-              // In-page confirmation bar (#79) next to the page, bound to this exact
-              // element. If it cannot render, the refusal above stays the answer
-              // (fail-closed) and the sidebar prompt remains the fallback.
-              if (
+              // In-page confirmation card (#79), fixed in the page's corner and bound to
+              // this exact element. If it cannot render, the refusal above stays the
+              // answer (fail-closed) and the sidebar prompt remains the fallback.
+              if (confirm && page && confirm.target.tabId === bound.id && page.tabId !== bound.id) {
+                // The task's tab is not the one the owner is looking at (another tab
+                // in front, or a background tab the Agent opened): a card there would
+                // go unseen. Tell the Agent to ask the owner to open it.
+                loop.noteForAgent(
+                  taskId,
+                  inlineConfirmNote(
+                    'tab-not-visible',
+                    originOf(confirm.target.frameUrl),
+                    confirm.target.kind,
+                  ),
+                );
+              } else if (
                 confirm &&
                 page &&
                 bound.id === page.tabId &&
@@ -1109,10 +1125,10 @@ export function startRemoteBackground() {
                 if (request) {
                   // Wait before showing, so an outcome that arrives while the card is
                   // being injected (the page removes it at once) is not lost.
-                  const waiting = waitForConfirm(request.id, request.expiresAt, taskId, hasUpdates);
+                  const waiting = waitForConfirm(request, taskId, hasUpdates);
                   const shown = await showSensitiveBar(
                     page.tabId,
-                    barSpec(request, workerLocale(), confirm.rect),
+                    barSpec(request, workerLocale()),
                   );
                   if (!shown) {
                     sensitiveAuth.invalidateTab(page.tabId, 'bar-unavailable');
@@ -1138,11 +1154,13 @@ export function startRemoteBackground() {
                           ? 'allowed-site'
                           : decided === 'invalidated'
                             ? undefined
-                            : decided === 'navigated'
-                              ? 'page-changed'
-                              : decided === 'expired'
-                                ? 'unanswered'
-                                : 'declined';
+                            : decided === 'withdrawn'
+                              ? 'withdrawn'
+                              : decided === 'navigated'
+                                ? 'page-changed'
+                                : decided === 'expired'
+                                  ? 'unanswered'
+                                  : 'declined';
                     if (status)
                       loop.noteForAgent(
                         taskId,
@@ -2419,30 +2437,82 @@ export function startRemoteBackground() {
 
   // ------------------------------------------- in-page confirmation bar (#79)
   sensitiveAuth.setListener(({ tabId }) => void hideSensitiveBar(tabId));
-  // Resolve with the owner's answer; give up when it expires or the task ends.
+  // Resolve with the owner's answer, or end the wait as soon as the request is no
+  // longer valid. One check every 500 ms covers every way a wait can end without
+  // an answer; any failure drops the card and leaves no permission behind.
+  const accessState = (request: AuthRequest) =>
+    [
+      siteAccessMode(request.target.pageUrl),
+      siteAccessMode(request.target.frameUrl),
+      siteOtpAllowed(request.target.frameUrl),
+      sitePasswordAllowed(request.target.frameUrl),
+    ].join('|');
+  async function confirmStillValid(
+    request: AuthRequest,
+    start: { taskId: string | undefined; loss: number; access: string },
+    ownerInput: () => boolean,
+  ): Promise<'valid' | 'site' | 'invalidated' | 'withdrawn' | 'navigated'> {
+    if (loop.taskId !== start.taskId) return 'invalidated';
+    // A new owner message: the round returns so the Agent can read it.
+    if (ownerInput()) return 'invalidated';
+    const control = currentControl();
+    if (controlLossRevision() !== start.loss || !control || control.tabId !== request.target.tabId)
+      return 'withdrawn';
+    const tab = await chrome.tabs.get(request.target.tabId).catch(() => undefined);
+    if (!tab?.url || originOf(tab.url) !== request.sourceOrigin) return 'navigated';
+    if (tab.url.split('#')[0] !== request.target.pageUrl.split('#')[0]) return 'navigated';
+    const access = accessState(request);
+    if (access !== start.access) {
+      // The owner allowed this kind of entry elsewhere (settings page): that is
+      // a site answer. Anything else (read-only, revoked) withdraws the request.
+      const allowed =
+        siteAccessMode(request.target.frameUrl) === 'interactive' &&
+        (request.target.kind === 'otp'
+          ? siteOtpAllowed(request.target.frameUrl)
+          : sitePasswordAllowed(request.target.frameUrl));
+      return allowed && !request.mismatch ? 'site' : 'withdrawn';
+    }
+    const field = await sensitiveTargetState(request.target);
+    if (field === 'lost') return 'withdrawn';
+    if (field === 'gone') return 'navigated';
+    return 'valid';
+  }
   async function waitForConfirm(
-    id: string,
-    expiresAt: number,
+    request: AuthRequest,
     taskId: string | undefined,
     ownerInput: () => boolean,
   ) {
-    let poll: ReturnType<typeof setInterval> | undefined;
+    const start = { taskId, loss: controlLossRevision(), access: accessState(request) };
+    let poll: ReturnType<typeof setTimeout> | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
+    let stopped = false;
     try {
       return await Promise.race([
-        sensitiveAuth.wait(id),
-        new Promise<'invalidated'>((resolve) => {
-          poll = setInterval(() => {
-            if (loop.taskId !== taskId) {
-              sensitiveAuth.invalidateAll('task-ended');
-              resolve('invalidated');
-            } else if (ownerInput()) {
-              // A new owner message ends the wait: the card goes, nothing is granted,
-              // and the round returns so the Agent can read the message.
-              sensitiveAuth.invalidateAll('owner-message');
-              resolve('invalidated');
+        sensitiveAuth.wait(request.id),
+        new Promise<'invalidated' | 'withdrawn' | 'navigated'>((resolve) => {
+          const tick = async () => {
+            if (stopped || !sensitiveAuth.pending(request.id)) return;
+            const verdict = await confirmStillValid(request, start, ownerInput).catch(
+              () => 'withdrawn' as const,
+            );
+            if (stopped || !sensitiveAuth.pending(request.id)) return;
+            if (verdict === 'valid') {
+              poll = setTimeout(tick, 500);
+              return;
             }
-          }, 500);
+            if (verdict === 'site') {
+              // Resolves the waiter with 'site' through the normal path.
+              sensitiveAuth.settleFromSidebar(request.targetOrigin, 'site');
+              return;
+            }
+            if (verdict === 'invalidated') sensitiveAuth.invalidateAll('task-or-owner-message');
+            else {
+              sensitiveAuth.end(request.id, verdict);
+              sensitiveAuth.invalidateTab(request.target.tabId, verdict);
+            }
+            resolve(verdict);
+          };
+          poll = setTimeout(tick, 500);
         }),
         new Promise<'expired'>((resolve) => {
           expiry = setTimeout(
@@ -2450,12 +2520,13 @@ export function startRemoteBackground() {
               sensitiveAuth.sweep();
               resolve('expired');
             },
-            Math.max(0, expiresAt - Date.now()) + 50,
+            Math.max(0, request.expiresAt - Date.now()) + 50,
           );
         }),
       ]);
     } finally {
-      clearInterval(poll);
+      stopped = true;
+      clearTimeout(poll);
       clearTimeout(expiry);
     }
   }
@@ -2495,7 +2566,7 @@ export function startRemoteBackground() {
         sensitiveAuth.cardGone(id, nonce, tabId);
         return;
       }
-      if (decision === 'site' && !pending.mismatch && pending.target.kind !== 'irreversible') {
+      if (decision === 'site' && !pending.mismatch) {
         // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
         // Stored before the decision resolves, so the Agent's retry sees it.
         try {
@@ -2516,10 +2587,7 @@ export function startRemoteBackground() {
       const result = sensitiveAuth.decide(id, nonce, decision, tabId);
       // A forged token or another tab's message decides nothing; a refused or
       // denied answer drops the tab back to blocked.
-      if (
-        (result.ok && result.decision === 'deny') ||
-        (!result.ok && (result.reason === 'mismatch' || result.reason === 'not-allowed'))
-      )
+      if ((result.ok && result.decision === 'deny') || (!result.ok && result.reason === 'mismatch'))
         sensitiveAuth.invalidateTab(tabId, 'deny');
     })().catch(() => {});
     return false;
@@ -2647,11 +2715,8 @@ export function startRemoteBackground() {
           if (asked?.sensitive && sameCurrentSite(asked.target, m.target)) {
             state.siteAccessSuggestion = undefined;
             const origin = asked.credentialOrigin ?? asked.target.origin;
-            if (!sensitiveAuth.settleFromSidebar(origin, 'deny')) {
-              // A later "Don't allow" wins over an earlier one-time allow.
-              sensitiveAuth.revokeOrigin(origin);
+            if (!sensitiveAuth.settleFromSidebar(origin, 'deny'))
               loop.noteForAgent(loop.taskId, credentialNote('declined', origin));
-            }
           }
           publish();
           return snapshot();

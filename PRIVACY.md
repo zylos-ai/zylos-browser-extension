@@ -114,28 +114,30 @@ happens to be (for example a key press while another frame holds focus) do not
 show a card. Allowing or refusing is reported to the Agent in its
 next result.
 
-The extension also shows a small confirmation card on the page itself, next to
-the refused field (#79). It names the field's site and shows, under "Details",
-the task page's site, the field's site, the field's label and the kind of value
-(one-time code or password, never the value itself). Its answers are "Just this
-once", "Allow this site" and "Don't allow". "Just this once" is a one-time
-permission kept only in worker memory: it covers that single field on that page
-in that tab, is used up by one write, expires after 2 minutes, and is dropped by
-"Don't allow", navigation, a different field, Stop or the end of the task. It
-is never stored. "Allow this site" stores the same exact-origin
+The extension also shows a small confirmation card on the page itself, in the
+bottom-right corner (#79). It names the field's site and shows, under
+"Details", the task page's site, the field's site, the field's label and the
+kind of value (one-time code or password, never the value itself). Its answers
+are "Just this once", "Allow this site" and "Don't allow". "Just this once" is
+a one-time permission kept only in worker memory: it covers that single field
+on that page in that tab, is used up by one write, expires after 2 minutes, and
+is dropped by "Don't allow", navigation, a different field, Stop or the end of
+the task. It is never stored. "Allow this site" stores the same exact-origin
 credential-entry permission described above with a 60-minute expiry, revocable
 in the sidebar or settings page. A field whose site differs from the task page
 gets a red card that offers only "Don't allow" and a one-time "Allow once
 anyway", never a site permission. While the card is shown the task waits (up to
 2 minutes) and the extension sends no Agent input to that tab. The card counts
 only real clicks or key presses on it after it has been fully visible for a
-moment, so neither the Agent nor the page can answer it. If the page tampers
-with the card, the request ends as a refusal; if the card or the field leaves
-the page, or the owner sends a new message, it ends without permission. The
+moment, so neither the Agent nor the page can answer it. Every half second the
+extension checks that the request is still valid: same task, control of the
+tab still held, same page, site access unchanged, no new owner message, and
+the field still shown (including fields in frames). If any of these fails, or
+the page tampers with the card, the request ends without permission. The
 answer is reported to the Agent in that round's result, with the origin and
 the decision only. The access history records card decisions only through the
-existing `grant-credential`, `otp-fill` and `password-fill` entries; the card
-keeps an in-memory log of origin, kind and decision, with no values.
+existing `grant-credential`, `otp-fill` and `password-fill` entries.
+
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and

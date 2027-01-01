@@ -1,17 +1,16 @@
 // In-page sensitive-auth confirmation (#79): one shared state for OTP and password
-// fields, plus explicit confirmation of irreversible clicks.
+// fields.
 //
 // The extension refuses a sensitive action (SENSITIVE_INPUT), then asks the owner in
-// a bar rendered next to the page. The owner may allow exactly one bound action,
+// a card fixed in the page's bottom-right corner. The owner may allow exactly one bound action,
 // allow the site (an existing revocable, expiring credential rule, created by the
 // caller), or deny. Everything else — deny, timeout, navigation, a different target
 // element — leaves the action blocked. A source/target site mismatch is blocked by
 // default: the card is red and only an explicit one-time allow can lift it.
 //
-// Nothing here ever sees or stores the sensitive value. Audit entries record scope
-// (origin, kind, decision, reason) only.
+// Nothing here ever sees or stores the sensitive value.
 
-export type SensitiveKind = 'otp' | 'password' | 'irreversible';
+export type SensitiveKind = 'otp' | 'password';
 export type AuthDecision = 'once' | 'site' | 'deny';
 
 /** The single action a one-time grant is bound to. */
@@ -24,6 +23,8 @@ export type AuthTarget = {
   /** CDP backend node of the target element; a replaced element gets a new id. */
   backendNodeId: number;
   kind: SensitiveKind;
+  /** CDP session of the element's frame (absent: top frame). Not part of the binding. */
+  sessionId?: string;
 };
 
 export type AuthRequest = {
@@ -32,24 +33,16 @@ export type AuthRequest = {
   nonce: string;
   /** Origin of the page the task is working on. */
   sourceOrigin: string;
-  /** Origin of the frame that owns the target field or button. */
+  /** Origin of the frame that owns the target field. */
   targetOrigin: string;
   target: AuthTarget;
   /** Short, value-free description of the target input (label/role). */
   targetLabel: string;
-  /** Value-free content summary ("one-time code", "password", "click: Register"). */
+  /** Value-free content summary. */
   summary: string;
   mismatch: boolean;
   createdAt: number;
   expiresAt: number;
-};
-
-export type AuditEntry = {
-  at: number;
-  action: 'request' | 'allow-once' | 'allow-site' | 'deny' | 'consume' | 'invalidate' | 'blocked';
-  origin: string;
-  kind: SensitiveKind;
-  reason?: string;
 };
 
 type OnceGrant = { requestId: string; origin: string; target: AuthTarget; expiresAt: number };
@@ -57,7 +50,6 @@ type OnceGrant = { requestId: string; origin: string; target: AuthTarget; expire
 export const REQUEST_TIMEOUT_MS = 2 * 60_000;
 export const ONCE_GRANT_TTL_MS = 2 * 60_000;
 export const SITE_GRANT_MINUTES = 60;
-const MAX_AUDIT = 200;
 
 const stripHash = (url: string) => {
   try {
@@ -76,21 +68,17 @@ export const originOf = (url: string) => {
     return '';
   }
 };
-// OTP and password share one sensitive-auth state; irreversible clicks are separate.
-const group = (kind: SensitiveKind) => (kind === 'irreversible' ? 'irreversible' : 'credential');
-
 function sameTarget(a: AuthTarget, b: AuthTarget) {
   return (
     a.tabId === b.tabId &&
     stripHash(a.pageUrl) === stripHash(b.pageUrl) &&
     stripHash(a.frameUrl) === stripHash(b.frameUrl) &&
-    a.backendNodeId === b.backendNodeId &&
-    group(a.kind) === group(b.kind)
+    a.backendNodeId === b.backendNodeId
   );
 }
 
 export type DecideResult =
-  | { ok: false; reason: 'unknown' | 'expired' | 'wrong-tab' | 'mismatch' | 'not-allowed' }
+  | { ok: false; reason: 'unknown' | 'expired' | 'wrong-tab' | 'mismatch' }
   | { ok: true; decision: AuthDecision; request: AuthRequest };
 
 export type RequestInput = {
@@ -111,11 +99,10 @@ export function createSensitiveAuth(
   const random = options.random ?? (() => crypto.randomUUID());
   const pending = new Map<string, AuthRequest>();
   let grants: OnceGrant[] = [];
-  const audit: AuditEntry[] = [];
   let listener = options.onChange;
   // Callers waiting for the owner's answer to a request.
   // 'navigated': the page changed before an answer (the owner may have done the step).
-  type Outcome = AuthDecision | 'expired' | 'invalidated' | 'navigated' | 'refused';
+  type Outcome = AuthDecision | 'expired' | 'invalidated' | 'navigated' | 'withdrawn' | 'refused';
   const waiters = new Map<string, (outcome: Outcome) => void>();
   const settle = (id: string, outcome: Outcome) => {
     const resolve = waiters.get(id);
@@ -123,42 +110,22 @@ export function createSensitiveAuth(
     resolve?.(outcome);
   };
 
-  const log = (entry: Omit<AuditEntry, 'at'>) => {
-    // Scope only: the type cannot carry a value, and callers never pass one.
-    audit.push({ at: now(), ...entry });
-    if (audit.length > MAX_AUDIT) audit.splice(0, audit.length - MAX_AUDIT);
-  };
   const sweep = () => {
     const t = now();
     for (const [id, request] of pending)
       if (request.expiresAt <= t) {
         pending.delete(id);
         settle(id, 'expired');
-        log({
-          action: 'invalidate',
-          origin: request.targetOrigin,
-          kind: request.target.kind,
-          reason: 'timeout',
-        });
         listener?.({ type: 'cleared', tabId: request.target.tabId, reason: 'timeout' });
       }
     grants = grants.filter((grant) => grant.expiresAt > t);
   };
 
   function decideRequest(request: AuthRequest, decision: AuthDecision): DecideResult {
-    const base = { origin: request.targetOrigin, kind: request.target.kind };
-    if (decision === 'deny') {
-      log({ action: 'deny', ...base });
-      return { ok: true, decision, request };
-    }
+    if (decision === 'deny') return { ok: true, decision, request };
     if (request.mismatch && decision === 'site') {
       // Anti-phishing: a cross-site target never gets a site-wide grant from the card.
-      log({ action: 'blocked', ...base, reason: 'site-mismatch' });
       return { ok: false, reason: 'mismatch' };
-    }
-    if (decision === 'site' && request.target.kind === 'irreversible') {
-      log({ action: 'blocked', ...base, reason: 'site-scope-not-allowed' });
-      return { ok: false, reason: 'not-allowed' };
     }
     if (decision === 'once') {
       grants = grants.filter((grant) => !sameTarget(grant.target, request.target));
@@ -168,8 +135,7 @@ export function createSensitiveAuth(
         target: request.target,
         expiresAt: now() + ONCE_GRANT_TTL_MS,
       });
-      log({ action: 'allow-once', ...base });
-    } else log({ action: 'allow-site', ...base });
+    }
     return { ok: true, decision, request };
   }
 
@@ -200,12 +166,6 @@ export function createSensitiveAuth(
         expiresAt: t + REQUEST_TIMEOUT_MS,
       };
       pending.set(request.id, request);
-      log({
-        action: mismatch ? 'blocked' : 'request',
-        origin: targetOrigin,
-        kind: request.target.kind,
-        ...(mismatch ? { reason: 'site-mismatch' } : {}),
-      });
       return request;
     },
 
@@ -247,14 +207,8 @@ export function createSensitiveAuth(
     settleFromSidebar(origin: string, decision: 'site' | 'deny'): boolean {
       sweep();
       for (const [id, request] of pending) {
-        if (request.targetOrigin !== origin || request.target.kind === 'irreversible') continue;
+        if (request.targetOrigin !== origin) continue;
         pending.delete(id);
-        log({
-          action: decision === 'site' ? 'allow-site' : 'deny',
-          origin,
-          kind: request.target.kind,
-          reason: 'sidebar',
-        });
         settle(id, decision);
         listener?.({ type: 'cleared', tabId: request.target.tabId, reason: 'sidebar' });
         return true;
@@ -262,28 +216,11 @@ export function createSensitiveAuth(
       return false;
     },
 
-    /** Drop live one-time grants for an origin (a later denial wins). */
-    revokeOrigin(origin: string): boolean {
-      const kept = grants.filter((grant) => grant.origin !== origin);
-      const dropped = grants.length - kept.length;
-      for (const grant of grants)
-        if (grant.origin === origin)
-          log({ action: 'invalidate', origin, kind: grant.target.kind, reason: 'denied-later' });
-      grants = kept;
-      return dropped > 0;
-    },
-
     /** The card left the page before an answer: settle as page-changed, grant nothing. */
     cardGone(id: string, nonce: string, tabId: number): boolean {
       const request = this.verify(id, nonce, tabId);
       if (!request) return false;
       pending.delete(id);
-      log({
-        action: 'invalidate',
-        origin: request.targetOrigin,
-        kind: request.target.kind,
-        reason: 'card-gone',
-      });
       settle(id, 'navigated');
       return true;
     },
@@ -325,7 +262,6 @@ export function createSensitiveAuth(
       const index = grants.findIndex((grant) => sameTarget(grant.target, target));
       if (index < 0) return false;
       const [grant] = grants.splice(index, 1);
-      log({ action: 'consume', origin: grant!.origin, kind: target.kind });
       return true;
     },
 
@@ -337,31 +273,40 @@ export function createSensitiveAuth(
           pending.delete(id);
           settle(id, reason === 'navigation' ? 'navigated' : 'invalidated');
           changed = true;
-          log({
-            action: 'invalidate',
-            origin: request.targetOrigin,
-            kind: request.target.kind,
-            reason,
-          });
         }
       const kept = grants.filter((grant) => grant.target.tabId !== tabId);
-      for (const grant of grants)
-        if (grant.target.tabId === tabId)
-          log({ action: 'invalidate', origin: grant.origin, kind: grant.target.kind, reason });
       changed ||= kept.length !== grants.length;
       grants = kept;
       if (changed) listener?.({ type: 'cleared', tabId, reason });
       return changed;
     },
 
-    /** Whether the tab currently holds a one-time grant of the target's kind group. */
-    hasGrantFor(tabId: number, kind: SensitiveKind) {
+    /** Whether the tab currently holds a one-time grant. */
+    hasGrantFor(tabId: number) {
       sweep();
-      return grants.some((g) => g.target.tabId === tabId && group(g.target.kind) === group(kind));
+      return grants.some((g) => g.target.tabId === tabId);
+    },
+
+    /** Pending requests, for the background's periodic validity check. */
+    pendingRequests(): AuthRequest[] {
+      sweep();
+      return [...pending.values()];
+    },
+
+    /**
+     * The validity check found a pending request no longer valid: settle it with
+     * `outcome` (nothing is granted) and drop its card.
+     */
+    end(id: string, outcome: 'navigated' | 'invalidated' | 'withdrawn'): boolean {
+      const request = pending.get(id);
+      if (!request) return false;
+      pending.delete(id);
+      settle(id, outcome);
+      listener?.({ type: 'cleared', tabId: request.target.tabId, reason: outcome });
+      return true;
     },
 
     sweep,
-    audit: () => audit.slice(),
     /** Called when a tab's pending request or grants are dropped (bar must go). */
     setListener(fn: typeof options.onChange) {
       listener = fn;
@@ -373,46 +318,3 @@ export type SensitiveAuth = ReturnType<typeof createSensitiveAuth>;
 
 /** The background's single instance, shared by page actions and the bar handler. */
 export const sensitiveAuth: SensitiveAuth = createSensitiveAuth();
-
-// Irreversible clicks (#79): agreement checkboxes, registration, orders, payment.
-// Deliberately narrow; generic "Submit"/"OK"/"Next" buttons are not included.
-const IRREVERSIBLE =
-  /\b(?:register|sign\s*up|create\s+(?:an\s+)?account|place\s+(?:your\s+)?order|submit\s+order|confirm\s+(?:order|purchase|payment)|complete\s+(?:order|purchase)|pay\s+now|buy\s+now|i\s+agree|accept\s+(?:the\s+)?terms|agree\s+(?:to|and))\b|注册|提交订单|确认订单|立即支付|确认支付|去支付|立即购买|下单|我已阅读并同意|同意(?:并|协议|条款)/i;
-
-export type ClickState = {
-  tag?: string;
-  role?: string | null;
-  text?: string;
-  ariaLabel?: string;
-  title?: string;
-  value?: string;
-  label?: string;
-  inputType?: string;
-};
-
-/** Value-free label for an irreversible target, or null when the click is ordinary. */
-export function irreversibleLabel(state: ClickState | null | undefined): string | null {
-  if (!state) return null;
-  const tag = state.tag ?? '';
-  const type = (state.inputType ?? '').toLowerCase();
-  const checkbox = type === 'checkbox' || state.role === 'checkbox';
-  const button =
-    tag === 'button' ||
-    tag === 'a' ||
-    state.role === 'button' ||
-    state.role === 'link' ||
-    (tag === 'input' && /^(?:submit|button|image)$/.test(type));
-  if (!checkbox && !button) return null;
-  const text = [
-    state.ariaLabel,
-    state.label,
-    button && tag === 'input' ? state.value : undefined,
-    state.text,
-    state.title,
-  ]
-    .filter((part): part is string => typeof part === 'string' && !!part.trim())
-    .map((part) => part.replace(/\s+/g, ' ').trim())[0];
-  if (!text || text.length > 200) return null;
-  if (checkbox && !/agree|terms|同意|协议|条款/i.test(text)) return null;
-  return IRREVERSIBLE.test(text) || checkbox ? text.slice(0, 80) : null;
-}

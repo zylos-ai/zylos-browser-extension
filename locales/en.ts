@@ -619,7 +619,6 @@ export default {
   detailedShort: 'Off by default; local only, never shared automatically',
   sensitiveCardAskOtp: 'Allow Zylos to enter the one-time code on {host}?',
   sensitiveCardAskPassword: 'Allow Zylos to enter the password on {host}?',
-  sensitiveCardAskClick: 'Allow Zylos on {host} to click "{label}"?',
   sensitiveCardMismatch:
     '{action} on {host}, which is not the site of this page ({source}). Blocked by default.',
   sensitiveBarSource: 'Source site',
@@ -628,15 +627,14 @@ export default {
   sensitiveBarContent: 'Content',
   sensitiveBarContentOtp: 'One-time code (value hidden)',
   sensitiveBarContentPassword: 'Password or key (value hidden)',
-  sensitiveBarContentClickLabel: 'Click "{label}"',
   sensitiveBarAllowOnce: 'Just this once',
   sensitiveBarAllowSite: 'Allow this site',
   sensitiveBarDeny: "Don't allow",
   sensitiveCardDetails: 'Details',
   sensitiveBarHint:
-    '"Just this once" covers only this field or button and expires in {minutes} min or when you leave the page. "Allow this site" lets Zylos fill passwords, keys and codes on this site for {siteMinutes} min; revoke it in Settings. Values are never shown or saved.',
+    '"Just this once" covers only this field and expires in {minutes} min or when you leave the page. "Allow this site" lets Zylos fill passwords, keys and codes on this site for {siteMinutes} min; revoke it in Settings. Values are never shown or saved.',
   sensitiveBarHintMismatch:
-    'The field or button belongs to a different site than the page the task is on, which can be phishing. Nothing is entered or clicked unless you allow this one action.',
+    'The field belongs to a different site than the page the task is on, which can be phishing. Nothing is entered unless you allow this one action.',
   sensitiveCardAllowAnyway: 'Allow once anyway',
   sensitiveActionOtp: 'Enter the one-time code',
   sensitiveActionPassword: 'Enter the password',

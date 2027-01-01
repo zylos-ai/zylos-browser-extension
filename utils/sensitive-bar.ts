@@ -14,10 +14,8 @@ export type BarSpec = {
   id: string;
   nonce: string;
   messageType: string;
-  mode: 'credential' | 'irreversible' | 'mismatch';
+  mode: 'credential' | 'mismatch';
   expiresAt: number;
-  /** Target element rect in top-document coordinates; absent → bottom-right corner. */
-  anchor?: { x: number; y: number; width: number; height: number };
   text: {
     question: string;
     details: string;
@@ -54,10 +52,10 @@ export function renderSensitiveBar(spec: BarSpec) {
   // snapshot, but the extension refuses all Agent input to the tab meanwhile.
   const root = host.attachShadow({ mode: 'closed' });
   const danger = spec.mode === 'mismatch';
-  const accent = danger ? '#dc2626' : spec.mode === 'irreversible' ? '#d97706' : '#2563eb';
+  const accent = danger ? '#dc2626' : '#2563eb';
   const style = document.createElement('style');
   style.textContent = `
-    .card{position:fixed;box-sizing:border-box;max-width:320px;width:max-content;min-width:220px;
+    .card{position:fixed;right:16px;bottom:16px;box-sizing:border-box;max-width:320px;width:max-content;min-width:220px;
       font:12.5px/1.4 system-ui,-apple-system,"Segoe UI","PingFang SC",sans-serif;color:#111827;
       background:${danger ? '#fef2f2' : '#fff'};border:1px solid ${danger ? '#fecaca' : '#e5e7eb'};
       border-left:3px solid ${accent};border-radius:8px;padding:8px 10px;
@@ -78,8 +76,6 @@ export function renderSensitiveBar(spec: BarSpec) {
     dl{display:grid;grid-template-columns:auto 1fr;gap:1px 8px;margin:0}
     dt{color:#6b7280}dd{margin:0;word-break:break-all}dd.bad{color:#dc2626;font-weight:600}
     .hint{margin-top:4px;color:#6b7280;font-size:11.5px}
-    .hl{position:fixed;pointer-events:none;border:2px solid ${accent};border-radius:4px;
-      box-shadow:0 0 0 3px ${accent}33;box-sizing:border-box}
   `;
   const el = (tag: string, cls = '', text = '') => {
     const node = document.createElement(tag);
@@ -90,7 +86,7 @@ export function renderSensitiveBar(spec: BarSpec) {
   const card = el('div', 'card');
   card.setAttribute('role', 'alertdialog');
   const q = el('div', 'q');
-  q.append(el('span', 'icon', danger ? '!' : spec.mode === 'irreversible' ? '!' : 'Z'));
+  q.append(el('span', 'icon', danger ? '!' : 'Z'));
   q.append(el('span', '', spec.text.question));
   const row = el('div', 'row');
   const details = el('div', 'details');
@@ -106,11 +102,8 @@ export function renderSensitiveBar(spec: BarSpec) {
     list.append(el('dt', '', label), el('dd', bad ? 'bad' : '', value));
   }
   details.append(list, el('div', 'hint', spec.text.hint));
-  const highlight = el('div', 'hl');
-  highlight.hidden = true;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let frame = 0;
   // Clickjacking defenses: a decision counts only if the card was
   // actually visible (IntersectionObserver v2: opacity, filters, transforms and
   // occlusion), has been on screen for ARM_MS, the host was not tampered with,
@@ -152,14 +145,10 @@ export function renderSensitiveBar(spec: BarSpec) {
   });
   // The card can also vanish without touching its parent: a dialog holding it
   // closes or is removed, or the page replaces body. End the request at once as
-  // "gone" (the owner may have finished the step themselves).
-  // The target field going away (a single-page login once the owner typed the
-  // code) also ends it, when the card could find the field on the page.
+  // "gone" (the owner may have finished the step themselves). Whether the target
+  // field is still there is checked by the background, in every frame.
   const gone = () =>
-    !host.isConnected ||
-    !host.matches(':popover-open') ||
-    card.getClientRects().length === 0 ||
-    (tracked !== null && !tracked.isConnected);
+    !host.isConnected || !host.matches(':popover-open') || card.getClientRects().length === 0;
   const liveness = setInterval(() => {
     if (tampered || !gone()) return;
     tampered = true;
@@ -171,9 +160,7 @@ export function renderSensitiveBar(spec: BarSpec) {
   const done = () => {
     clearTimeout(timer);
     clearInterval(liveness);
-    cancelAnimationFrame(frame);
-    removeEventListener('scroll', schedule, true);
-    removeEventListener('resize', schedule);
+    removeEventListener('resize', rearm);
     observer.disconnect();
     mutations.disconnect();
     if (scope.__zylosSensitiveCard === done) delete scope.__zylosSensitiveCard;
@@ -235,11 +222,10 @@ export function renderSensitiveBar(spec: BarSpec) {
     press = null;
     details.hidden = !details.hidden;
     more.textContent = `${spec.text.details} ${details.hidden ? '▾' : '▴'}`;
-    schedule();
   });
   card.setAttribute('aria-label', spec.text.question);
   card.append(q, row, details);
-  root.append(style, highlight, card);
+  root.append(style, card);
   // A modal <dialog> makes everything outside it inert; live inside the topmost
   // one so the card stays clickable.
   const modal = [...document.querySelectorAll('dialog[open]')]
@@ -259,66 +245,14 @@ export function renderSensitiveBar(spec: BarSpec) {
   mutations.observe(host, { attributes: true });
   mutations.observe(parent, { childList: true });
 
-  // Anchor: track the live element at the anchor point when it is still there.
-  const a = spec.anchor;
-  let tracked: Element | null = null;
-  if (a) {
-    const cx = a.x + a.width / 2 - scrollX;
-    const cy = a.y + a.height / 2 - scrollY;
-    const hit =
-      cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight
-        ? document.elementFromPoint(cx, cy)
-        : null;
-    const r = hit?.getBoundingClientRect();
-    if (
-      hit &&
-      hit !== host &&
-      r &&
-      Math.abs(r.width - a.width) < 4 &&
-      Math.abs(r.height - a.height) < 4
-    )
-      tracked = hit;
+  // The card is fixed in the bottom-right corner (CSS above) and never follows
+  // the page's layout, so a page cannot move it under the pointer. A window
+  // resize can shift it: restart the arm delay then, like the details toggle.
+  function rearm() {
+    if (visibleSince) visibleSince = performance.now();
+    press = null;
   }
-  const targetRect = () => {
-    if (tracked?.isConnected) return tracked.getBoundingClientRect();
-    return a ? new DOMRect(a.x - scrollX, a.y - scrollY, a.width, a.height) : null;
-  };
-  const place = () => {
-    const gap = 8;
-    const w = card.offsetWidth;
-    const h = card.offsetHeight;
-    const r = targetRect();
-    const visible =
-      !!r && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
-    let left: number;
-    let top: number;
-    if (r && visible) {
-      left = Math.min(Math.max(r.left, gap), innerWidth - w - gap);
-      top = r.bottom + gap;
-      if (top + h > innerHeight - gap) top = r.top - gap - h; // flip above
-      top = Math.min(Math.max(top, gap), innerHeight - h - gap); // clamp
-      highlight.hidden = false;
-      Object.assign(highlight.style, {
-        left: `${r.left - 3}px`,
-        top: `${r.top - 3}px`,
-        width: `${r.width + 6}px`,
-        height: `${r.height + 6}px`,
-      });
-    } else {
-      left = innerWidth - w - 16;
-      top = innerHeight - h - 16;
-      highlight.hidden = true;
-    }
-    card.style.left = `${Math.max(gap, left)}px`;
-    card.style.top = `${Math.max(gap, top)}px`;
-  };
-  function schedule() {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(place);
-  }
-  place();
-  addEventListener('scroll', schedule, { capture: true, passive: true });
-  addEventListener('resize', schedule, { passive: true });
+  addEventListener('resize', rearm, { passive: true });
   // Timeout: the card disappears; the background expires the request on its own.
   timer = setTimeout(done, Math.max(0, spec.expiresAt - Date.now()));
   return true;
@@ -343,17 +277,12 @@ const hostOf = (origin: string) => {
 };
 
 /** Localized, value-free card description of a request. */
-export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['anchor']): BarSpec {
+export function barSpec(request: AuthRequest, locale: Locale): BarSpec {
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
     translate(locale, key, params);
   const kind = request.target.kind;
-  const mode = request.mismatch
-    ? 'mismatch'
-    : kind === 'irreversible'
-      ? 'irreversible'
-      : 'credential';
+  const mode = request.mismatch ? 'mismatch' : 'credential';
   const minutes = Math.max(1, Math.round((request.expiresAt - request.createdAt) / 60_000));
-  const label = request.summary || request.targetLabel;
   // Shown in the question itself: the site name is the user's clue.
   const host = hostOf(request.targetOrigin) || request.targetOrigin;
   return {
@@ -362,25 +291,17 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
     messageType: SENSITIVE_BAR_MESSAGE,
     mode,
     expiresAt: request.expiresAt,
-    ...(anchor ? { anchor } : {}),
     text: {
       question:
         mode === 'mismatch'
           ? t('sensitiveCardMismatch', {
               host,
               source: hostOf(request.sourceOrigin) || '-',
-              action:
-                kind === 'irreversible'
-                  ? t('sensitiveBarContentClickLabel', { label })
-                  : kind === 'otp'
-                    ? t('sensitiveActionOtp')
-                    : t('sensitiveActionPassword'),
+              action: kind === 'otp' ? t('sensitiveActionOtp') : t('sensitiveActionPassword'),
             })
-          : kind === 'irreversible'
-            ? t('sensitiveCardAskClick', { label, host })
-            : kind === 'otp'
-              ? t('sensitiveCardAskOtp', { host })
-              : t('sensitiveCardAskPassword', { host }),
+          : kind === 'otp'
+            ? t('sensitiveCardAskOtp', { host })
+            : t('sensitiveCardAskPassword', { host }),
       details: t('sensitiveCardDetails'),
       source: t('sensitiveBarSource'),
       target: t('sensitiveBarTarget'),
@@ -397,11 +318,8 @@ export function barSpec(request: AuthRequest, locale: Locale, anchor?: BarSpec['
     values: {
       source: request.sourceOrigin || '-',
       target: request.targetOrigin,
-      input: request.targetLabel || (kind === 'irreversible' ? label : t(KIND_CONTENT[kind])),
-      content:
-        kind === 'irreversible'
-          ? t('sensitiveBarContentClickLabel', { label })
-          : t(KIND_CONTENT[kind]),
+      input: request.targetLabel || t(KIND_CONTENT[kind]),
+      content: t(KIND_CONTENT[kind]),
     },
   };
 }

@@ -4,34 +4,17 @@
 
 ### Added
 
-- In-page sensitive-auth confirmation (#79): when the Agent hits an OTP or
-  password field, a small card next to that field asks the owner, naming the
-  site ("Allow Zylos to enter the one-time code on example.com?"), with Just
-  this once / Allow this site (60 min, also covers passwords and keys,
-  revocable) / Don't allow; source site, target site, target field and a
-  value-free summary are under "Details". The running task waits for the
-  answer (up to 2 minutes) and the Agent receives it in the same round, so no
-  "continue" is needed. While the card is pending, the extension sends no
-  Agent input to that tab. A decision counts only for a real press and click
-  on the same card button, or Enter/Space on it, after the card has been fully
-  visible for 600 ms; an early click restarts that wait (top-layer popover,
-  IntersectionObserver v2 visibility and hit-test checks). The card works over
-  a modal dialog; if the page tampers with it, the request ends as a denial;
-  if the card or the target field leaves the page (removed, its dialog closes,
-  the body is replaced) the request ends and the Agent is told to take a fresh
-  look. A new owner message ends the wait without permission. Answering the
-  sidebar prompt instead also answers the card. A one-time grant covers only
-  that element on that page and is spent by one action; deny, timeout,
-  navigation, a different element, Stop or the end of the task put it back to
-  blocked; after a navigation the Agent is told to take a fresh look. A field
-  or button from a different site than the task page gets a red card, blocked
-  by default, with only an explicit "Allow once anyway" on the card (the
-  sidebar still offers the frame's site, as before). Key presses into these
-  fields are refused without a card. Clicks on buttons and links whose label
-  looks like registration, ordering, payment or agreeing to terms need the
-  same one-time confirmation (matching is heuristic; coordinate clicks and
-  Enter key presses are not gated). If the card cannot render, the field stays
-  refused with `SENSITIVE_INPUT`; the sidebar switches remain.
+- In-page confirmation card for one-time code and password fields (#79). When
+  the Agent is refused on such a field, a card in the page's bottom-right corner
+  names the site and offers Just this once / Allow this site (60 min, also
+  covers passwords and keys, revocable) / Don't allow. The task waits for the
+  answer (up to 2 minutes) and the Agent gets it in the same round. The wait
+  also ends, with nothing allowed, when the field goes away, the page changes,
+  control of the tab or site access is withdrawn, or the owner sends a new
+  message. A field from a different site than the task page gets a red card,
+  blocked by default. Known limits: no card when the task's tab is not the one
+  in front (the Agent is told to ask the owner to open it); if the card cannot
+  render, the field stays refused and the sidebar prompt remains.
 
 ## [0.20.4] - 2026-12-18
 

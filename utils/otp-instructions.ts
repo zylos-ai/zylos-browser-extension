@@ -70,29 +70,35 @@ export function credentialNote(
 }
 
 /**
- * The owner's answer in the in-page confirmation bar (#79), delivered like
+ * The owner's answer in the in-page confirmation card (#79), delivered like
  * `credentialNote`. Never carries a value; only origin, kind and decision.
  */
 export function inlineConfirmNote(
-  status: 'allowed-once' | 'allowed-site' | 'declined' | 'unanswered' | 'page-changed',
+  status:
+    | 'allowed-once'
+    | 'allowed-site'
+    | 'declined'
+    | 'unanswered'
+    | 'page-changed'
+    | 'withdrawn'
+    | 'tab-not-visible',
   origin: string,
-  kind: 'otp' | 'password' | 'irreversible',
+  kind: 'otp' | 'password',
 ) {
-  const what =
-    kind === 'irreversible'
-      ? 'this irreversible click'
-      : kind === 'otp'
-        ? 'this one-time code field'
-        : 'this password/key field';
+  const what = kind === 'otp' ? 'this one-time code field' : 'this password/key field';
   const note =
-    status === 'page-changed'
-      ? `The page changed, or the confirmation card for ${what} on ${origin} left the page, before the owner answered (the owner may have completed the step themselves). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
-      : status === 'unanswered'
-        ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
-        : status === 'allowed-once'
-          ? `The owner allowed ${what} on ${origin} once. Retry exactly that ${kind === 'irreversible' ? 'click' : 'field'} once now${kind === 'irreversible' ? '' : ', only with a value the owner gave you for this task; never guess'}. Any other element, page change or delay needs a new confirmation.`
-          : status === 'allowed-site'
-            ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
-            : `The owner declined, or the page removed or tampered with the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
+    status === 'tab-not-visible'
+      ? `${what[0]!.toUpperCase()}${what.slice(1)} on ${origin} is in a tab the owner is not looking at, so no confirmation card could be shown. Ask the owner to open that tab, then retry the field once; return blocked if you cannot continue without it.`
+      : status === 'withdrawn'
+        ? `Control of the page or site access for ${origin} changed while the owner was being asked about ${what}. Nothing was allowed. Do not retry it; return blocked unless a new observation shows the step is no longer needed.`
+        : status === 'page-changed'
+          ? `The page changed, or ${what} on ${origin} or its confirmation card left the page, before the owner answered (the owner may have completed the step themselves). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
+          : status === 'unanswered'
+            ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
+            : status === 'allowed-once'
+              ? `The owner allowed ${what} on ${origin} once. Retry exactly that field once now, only with a value the owner gave you for this task; never guess. Any other element, page change or delay needs a new confirmation.`
+              : status === 'allowed-site'
+                ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
+                : `The owner declined, or the page removed or tampered with the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
   return { method: 'owner-permission', permission: 'inline-confirm', status, origin, note };
 }

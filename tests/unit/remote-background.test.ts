@@ -19,6 +19,9 @@ const executor = vi.hoisted(() => ({
   currentGrant: vi.fn((): null | { url: string; title: string } => null),
   browserPageVersion: vi.fn(() => 'page-1'),
   controlLossRevision: vi.fn(() => 0),
+  sensitiveTargetState: vi.fn(
+    async (_: unknown): Promise<'present' | 'gone' | 'lost'> => 'present',
+  ),
   diagnosticNavigationRevision: vi.fn(() => 0),
   execute: vi.fn(async (c: { op: string }, _deadline: number) => ({ ran: c.op })),
   onState: vi.fn(),
@@ -2320,6 +2323,158 @@ describe('decision transport background', () => {
       );
     return { ws, executeScript, target, answer, sensitiveAuth, notes };
   }
+
+  // The 500 ms validity check (#79 R5): a valid request keeps waiting; any change
+  // ends the wait at once, drops the card and leaves no permission.
+  async function validCard() {
+    executor.controlLossRevision.mockReturnValue(0);
+    const card = await cardRefusal();
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 7,
+      tabIds: [7],
+      windowId: 1,
+      phase: 'ready',
+    });
+    executor.controlLossRevision.mockReturnValue(0);
+    executor.sensitiveTargetState.mockResolvedValue('present');
+    (chrome.tabs as any).get = vi.fn(async () => ({
+      id: 7,
+      windowId: 1,
+      url: 'https://example.com/login',
+    }));
+    const rounds = () => card.ws.frames.filter((f) => f.type === 'agent-request').length;
+    const before = rounds();
+    await vi.advanceTimersByTimeAsync(1600);
+    await flush();
+    // Still valid after three checks: the task keeps waiting for the owner.
+    expect(rounds()).toBe(before);
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    return { ...card, rounds, before };
+  }
+  const endsWith = async (
+    card: Awaited<ReturnType<typeof validCard>>,
+    status: string,
+    checkRounds = true,
+  ) => {
+    await vi.advanceTimersByTimeAsync(600);
+    await flush();
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    if (checkRounds) expect(card.rounds()).toBe(card.before + 1);
+    expect(card.notes().filter((n) => n.permission === 'inline-confirm')).toMatchObject([
+      { status },
+    ]);
+    // The card was removed from the page.
+    expect(card.executeScript.mock.calls.length).toBeGreaterThanOrEqual(2);
+  };
+
+  it('validity check: losing control of the tab ends the wait (debugger bar Cancel)', async () => {
+    const card = await validCard();
+    executor.controlLossRevision.mockReturnValue(1);
+    await endsWith(card, 'withdrawn');
+  });
+
+  it('validity check: control moved to another tab ends the wait', async () => {
+    const card = await validCard();
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 8,
+      tabIds: [7, 8],
+      windowId: 1,
+      phase: 'ready',
+    });
+    // The control change itself may publish its own round; the card's note is one.
+    await endsWith(card, 'withdrawn', false);
+  });
+
+  it('validity check: the site switched to read-only ends the wait', async () => {
+    const card = await validCard();
+    await ask({
+      type: 'remote-site-access-grant',
+      origin: 'https://example.com',
+      mode: 'read-only',
+      durationMinutes: 15,
+    });
+    await endsWith(card, 'withdrawn', false);
+  });
+
+  it('validity check: the field was removed or hidden, also in a frame', async () => {
+    const card = await validCard();
+    executor.sensitiveTargetState.mockResolvedValue('gone');
+    await endsWith(card, 'page-changed');
+    expect(executor.sensitiveTargetState).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 7, backendNodeId: 5 }),
+    );
+  });
+
+  it('validity check: the tab navigated away ends the wait', async () => {
+    const card = await validCard();
+    (chrome.tabs as any).get = vi.fn(async () => ({ id: 7, url: 'https://example.com/next' }));
+    await endsWith(card, 'page-changed');
+  });
+
+  it('validity check: a credential entry added in settings answers the card as site', async () => {
+    const card = await validCard();
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-add',
+          origin: 'https://example.com',
+          durationMinutes: 60,
+        })
+      ).ok,
+    ).toBe(true);
+    await endsWith(card, 'allowed-site');
+  });
+
+  it('a refusal in a tab the owner is not looking at tells the Agent to ask for it', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const ws = await bootConnected();
+    (chrome as any).scripting = { executeScript };
+    const request = await selectPage(ws);
+    const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
+    executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+    // The owner is looking at another tab of the same window.
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 9, windowId: 1, url: 'https://news.example/' } as chrome.tabs.Tab]);
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+      documentId: 'doc-9',
+      url: 'https://news.example/',
+    } as any);
+    executor.execute.mockImplementationOnce(async () => {
+      const error = Object.assign(new Error('OTP fields are handled by the user'), {
+        code: 'SENSITIVE_INPUT',
+      });
+      Object.defineProperty(error, 'targetField', { value: true });
+      Object.defineProperty(error, 'confirm', {
+        value: {
+          target: {
+            tabId: 7,
+            pageUrl: tab.url,
+            frameUrl: tab.url,
+            backendNodeId: 5,
+            kind: 'otp',
+          },
+          label: 'Code',
+        },
+      });
+      throw error;
+    });
+    await respond(ws, request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: 'e1', text: '123456' } }],
+    });
+    await flush();
+    await flush();
+    const results = (ws.last('agent-request') as any).execution.results as any[];
+    expect(results.filter((r) => r.method === 'owner-permission')).toMatchObject([
+      { permission: 'inline-confirm', status: 'tab-not-visible', origin: 'https://example.com' },
+    ]);
+    expect(executeScript).not.toHaveBeenCalled();
+  });
 
   it('an answer on the card also ends the sidebar prompt, with one note', async () => {
     const { answer, notes } = await cardRefusal();

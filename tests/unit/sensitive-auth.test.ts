@@ -1,5 +1,5 @@
-// In-page sensitive-auth confirmation (#79): state machine, page-action binding,
-// irreversible-click gate and the bar itself.
+// In-page sensitive-auth confirmation (#79): state machine, page-action binding
+// and the card itself.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../utils/site-access', async (importOriginal) => ({
@@ -12,7 +12,7 @@ vi.mock('../../utils/site-access', async (importOriginal) => ({
 }));
 
 const auth = await import('../../utils/sensitive-auth');
-const { createSensitiveAuth, irreversibleLabel, sensitiveAuth, REQUEST_TIMEOUT_MS } = auth;
+const { createSensitiveAuth, sensitiveAuth, REQUEST_TIMEOUT_MS } = auth;
 const { PageActions } = await import('../../utils/automation/page-actions');
 const bar = await import('../../utils/sensitive-bar');
 
@@ -55,7 +55,7 @@ describe('sensitive-auth state machine', () => {
     expect(m.consume(target())).toBe(false);
   });
 
-  test('a grant never covers another element, frame, page, tab or the click kind', () => {
+  test('a grant never covers another element, frame, page or tab', () => {
     const { m } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
     m.decide(r.id, r.nonce, 'once', 7);
@@ -63,7 +63,6 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(target({ tabId: 8 }))).toBe(false);
     expect(m.allowedOnce(target({ pageUrl: 'https://accounts.example/other' }))).toBe(false);
     expect(m.allowedOnce(target({ frameUrl: 'https://evil.example/' }))).toBe(false);
-    expect(m.allowedOnce(target({ kind: 'irreversible' }))).toBe(false);
     // A fragment change is the same document.
     expect(m.allowedOnce(target({ pageUrl: `${page}#step2` }))).toBe(true);
   });
@@ -87,14 +86,11 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(cross)).toBe(false);
     expect(m.decide(r.id, r.nonce, 'site', 7)).toEqual({ ok: false, reason: 'mismatch' });
     expect(m.allowedOnce(cross)).toBe(false);
-    expect(m.audit().some((e) => e.action === 'blocked' && e.reason === 'site-mismatch')).toBe(
-      true,
-    );
-    // A cross-origin "I agree" button or field can be allowed once, for that element only.
-    const r2 = m.request({ sourceUrl: page, target: { ...cross, kind: 'irreversible' } })!;
+    // A cross-origin field can be allowed once, for that element only.
+    const r2 = m.request({ sourceUrl: page, target: cross })!;
     expect(m.decide(r2.id, r2.nonce, 'once', 7)).toMatchObject({ ok: true, decision: 'once' });
-    expect(m.allowedOnce({ ...cross, kind: 'irreversible' })).toBe(true);
-    expect(m.allowedOnce({ ...cross, kind: 'irreversible', backendNodeId: 1 })).toBe(false);
+    expect(m.allowedOnce(cross)).toBe(true);
+    expect(m.allowedOnce({ ...cross, backendNodeId: 1 })).toBe(false);
   });
 
   test('waiters receive the decision, the timeout or the invalidation', async () => {
@@ -133,17 +129,19 @@ describe('sensitive-auth state machine', () => {
     expect(m.cardGone(r.id, r.nonce, 7)).toBe(true);
     await expect(outcome).resolves.toBe('navigated');
     expect(m.allowedOnce(target())).toBe(false);
-    expect(m.audit().at(-1)).toMatchObject({ action: 'invalidate', reason: 'card-gone' });
   });
 
-  test('a later denial for an origin drops its live one-time grants', () => {
-    const { m } = machine();
+  test('the validity check can end a request: no grant, card cleared', async () => {
+    const { m, cleared } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
-    m.decide(r.id, r.nonce, 'once', 7);
-    expect(m.revokeOrigin('https://other.example')).toBe(false);
-    expect(m.allowedOnce(target())).toBe(true);
-    expect(m.revokeOrigin('https://accounts.example')).toBe(true);
+    const outcome = m.wait(r.id);
+    expect(m.pendingRequests().map((p) => p.id)).toEqual([r.id]);
+    expect(m.end(r.id, 'withdrawn')).toBe(true);
+    await expect(outcome).resolves.toBe('withdrawn');
+    expect(m.end(r.id, 'withdrawn')).toBe(false);
+    expect(m.decide(r.id, r.nonce, 'once', 7).ok).toBe(false);
     expect(m.allowedOnce(target())).toBe(false);
+    expect(cleared).toEqual(['withdrawn']);
   });
 
   test('invalidateAll drops every card and unused one-time grant', () => {
@@ -174,26 +172,22 @@ describe('sensitive-auth state machine', () => {
       const { m, cleared } = machine();
       const r = m.request({ sourceUrl: page, target: target() })!;
       m.decide(r.id, r.nonce, 'once', 7);
-      const pendingClick = m.request({
+      const pendingOther = m.request({
         sourceUrl: page,
-        target: target({ kind: 'irreversible', backendNodeId: 50 }),
+        target: target({ kind: 'password', backendNodeId: 50 }),
       })!;
       expect(m.invalidateTab(7, reason)).toBe(true);
       expect(cleared).toEqual([reason]);
       expect(m.allowedOnce(target())).toBe(false);
-      expect(m.decide(pendingClick.id, pendingClick.nonce, 'once', 7).ok).toBe(false);
+      expect(m.decide(pendingOther.id, pendingOther.nonce, 'once', 7).ok).toBe(false);
     }
   });
 
-  test('deny leaves the action blocked; site scope is refused for irreversible clicks', () => {
+  test('deny leaves the action blocked', () => {
     const { m } = machine();
     const r = m.request({ sourceUrl: page, target: target() })!;
     expect(m.decide(r.id, r.nonce, 'deny', 7)).toMatchObject({ ok: true, decision: 'deny' });
     expect(m.allowedOnce(target())).toBe(false);
-    const click = target({ kind: 'irreversible' });
-    const c = m.request({ sourceUrl: page, target: click })!;
-    expect(m.decide(c.id, c.nonce, 'site', 7)).toEqual({ ok: false, reason: 'not-allowed' });
-    expect(m.allowedOnce(click)).toBe(false);
   });
 
   test('site decision is reported for the caller to create the revocable rule', () => {
@@ -204,59 +198,9 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(target({ kind: 'password' }))).toBe(false);
   });
 
-  test('audit records scope only, never values or labels', () => {
-    const { m } = machine();
-    const r = m.request({
-      sourceUrl: page,
-      target: target(),
-      targetLabel: 'Code 123456',
-      summary: 'Code 123456',
-    })!;
-    m.decide(r.id, r.nonce, 'once', 7);
-    m.consume(target());
-    const audit = m.audit();
-    expect(audit.map((e) => e.action)).toEqual(['request', 'allow-once', 'consume']);
-    for (const entry of audit) {
-      expect(Object.keys(entry).sort()).toEqual(
-        expect.arrayContaining(['action', 'at', 'kind', 'origin']),
-      );
-      expect(JSON.stringify(entry)).not.toContain('123456');
-      expect(entry.origin).toBe('https://accounts.example');
-    }
-  });
-
   test('a request without a usable origin is not created (fail-closed)', () => {
     const { m } = machine();
     expect(m.request({ sourceUrl: page, target: target({ frameUrl: 'about:blank' }) })).toBeNull();
-  });
-});
-
-describe('irreversible click classification', () => {
-  test.each([
-    [{ tag: 'button', text: 'Register' }, 'Register'],
-    [{ tag: 'button', text: ' Place order ' }, 'Place order'],
-    [{ tag: 'input', inputType: 'submit', value: '立即支付' }, '立即支付'],
-    [{ tag: 'a', role: 'button', text: '提交订单' }, '提交订单'],
-    [
-      { tag: 'input', inputType: 'checkbox', label: 'I agree to the Terms' },
-      'I agree to the Terms',
-    ],
-    [
-      { tag: 'input', inputType: 'checkbox', label: '我已阅读并同意用户协议' },
-      '我已阅读并同意用户协议',
-    ],
-  ])('%o needs confirmation', (state, label) => {
-    expect(irreversibleLabel(state)).toBe(label);
-  });
-  test.each([
-    { tag: 'button', text: 'Next' },
-    { tag: 'button', text: 'Submit' },
-    { tag: 'button', text: 'Search' },
-    { tag: 'input', inputType: 'checkbox', label: 'Remember me' },
-    { tag: 'div', text: 'Register' },
-    null,
-  ])('%o is an ordinary click', (state) => {
-    expect(irreversibleLabel(state as any)).toBeNull();
   });
 });
 
@@ -337,27 +281,6 @@ describe('page actions honor only a bound one-time confirmation', () => {
     expect(sensitiveAuth.allowedOnce(target())).toBe(false);
   });
 
-  test('irreversible click is refused before any mouse event until confirmed once', async () => {
-    const button = (action: string) =>
-      action === 'inspect'
-        ? { result: { value: { tag: 'button', text: 'Create account' } } }
-        : { result: {} };
-    const { actions, mouse } = setup(button, 77);
-    const error = await actions.click({ ref: '@1a2b3c4d-e1' }).catch((e) => e);
-    expect(error.code).toBe('SENSITIVE_INPUT');
-    expect(error.confirm.target.kind).toBe('irreversible');
-    expect(error.confirm.label).toBe('Create account');
-    expect(mouse).not.toHaveBeenCalled();
-    const r = sensitiveAuth.request({ sourceUrl: page, target: error.confirm.target })!;
-    sensitiveAuth.decide(r.id, r.nonce, 'once', 7);
-    await expect(actions.click({ ref: '@1a2b3c4d-e1' })).resolves.toEqual({ done: true });
-    expect(mouse).toHaveBeenCalledTimes(2);
-    await expect(actions.click({ ref: '@1a2b3c4d-e1' })).rejects.toMatchObject({
-      code: 'SENSITIVE_INPUT',
-    });
-    expect(mouse).toHaveBeenCalledTimes(2);
-  });
-
   test('a key press aimed at a sensitive field is refused without a confirmation', async () => {
     // Focus is where a sensitive field refuses a key press.
     const { actions } = setup((action, policy) =>
@@ -371,10 +294,24 @@ describe('page actions honor only a bound one-time confirmation', () => {
     expect(error.confirm).toBeUndefined();
   });
 
-  test('ordinary clicks are unaffected', async () => {
+  test('compatibility-mode input recovery gets the same confirmation binding', async () => {
+    // With recovery on, the first call on the field is read-input-state.
+    const { actions } = setup((action, policy) =>
+      action === 'read-input-state'
+        ? { exceptionDetails: { text: 'OTP fields are handled by the user' } }
+        : otpField(action, policy),
+    );
+    (actions as any).io.onInputPrepared = vi.fn();
+    const error = await actions.prepareInput(fill).catch((e) => e);
+    expect(error.code).toBe('SENSITIVE_INPUT');
+    expect(error.targetField).toBe(true);
+    expect(error.confirm?.target).toMatchObject({ backendNodeId: 42, kind: 'otp' });
+  });
+
+  test('clicks are not gated by the card', async () => {
     const { actions, mouse } = setup((action) =>
       action === 'inspect'
-        ? { result: { value: { tag: 'button', text: 'Next' } } }
+        ? { result: { value: { tag: 'button', text: 'Create account' } } }
         : { result: {} },
     );
     await expect(actions.click({ ref: '@1a2b3c4d-e1' })).resolves.toEqual({ done: true });
@@ -429,15 +366,8 @@ describe('confirmation bar', () => {
     expect(mismatch.text.question).toContain('默认阻断');
     expect(mismatch.text.question).toContain('accounts.example');
     expect(mismatch.text.once).toBe('仍允许一次');
-    expect(bar.barSpec(request(), 'en', { x: 1, y: 2, width: 3, height: 4 }).anchor).toEqual({
-      x: 1,
-      y: 2,
-      width: 3,
-      height: 4,
-    });
-    expect(bar.barSpec(request({ target: target({ kind: 'irreversible' }) }), 'en').mode).toBe(
-      'irreversible',
-    );
+    // Fixed card: the spec carries no position of the field.
+    expect(bar.barSpec(request(), 'en')).not.toHaveProperty('anchor');
   });
 
   test('fails closed when the browser cannot prove the card is visible', () => {
@@ -529,6 +459,8 @@ describe('confirmation bar', () => {
       );
       for (const button of buttons) {
         button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        // Focused first, so only the isTrusted check can reject the click.
+        button.focus();
         button.click();
         button.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 1, clientY: 1 }));
       }
@@ -538,52 +470,6 @@ describe('confirmation bar', () => {
       Element.prototype.attachShadow = attach;
       proto.matches = matches;
       proto.getClientRects = rects;
-      delete (HTMLElement.prototype as any).showPopover;
-      vi.useRealTimers();
-    }
-  });
-
-  test('the target field leaving the page ends the request as gone', async () => {
-    vi.useFakeTimers();
-    const sendMessage = vi.fn(async (_: unknown) => {});
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    (HTMLElement.prototype as any).showPopover = vi.fn();
-    const proto = Element.prototype as any;
-    const matches = proto.matches;
-    const rects = proto.getClientRects;
-    const box = proto.getBoundingClientRect;
-    proto.matches = function (this: Element, selector: string) {
-      return selector === ':popover-open' ? true : matches.call(this, selector);
-    };
-    proto.getClientRects = () => [{}];
-    proto.getBoundingClientRect = () => new DOMRect(10, 10, 200, 30);
-    const field = document.createElement('input');
-    document.body.append(field);
-    (document as any).elementFromPoint = () => field;
-    try {
-      const spec = bar.barSpec(request(), 'en', { x: 10, y: 10, width: 200, height: 30 });
-      spec.expiresAt = Date.now() + 60_000;
-      expect(bar.renderSensitiveBar(spec)).toBe(true);
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(sendMessage).not.toHaveBeenCalled();
-      // A single-page login removes the field once the owner typed the code.
-      field.remove();
-      await vi.advanceTimersByTimeAsync(600);
-      expect(sendMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ id: 'req', nonce: 'n', decision: 'gone' }),
-      );
-    } finally {
-      proto.matches = matches;
-      proto.getClientRects = rects;
-      proto.getBoundingClientRect = box;
-      delete (document as any).elementFromPoint;
       delete (HTMLElement.prototype as any).showPopover;
       vi.useRealTimers();
     }

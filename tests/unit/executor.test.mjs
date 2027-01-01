@@ -2336,3 +2336,35 @@ test('Agent input cannot decide a pending in-page confirmation card', async () =
     chrome.debugger.sendCommand = original;
   }
 });
+
+test('sensitiveTargetState reads whether the refused field is still shown, read-only', async () => {
+  const s = await observationSetup();
+  const { sensitiveTargetState } = await import('../../utils/automation/executor');
+  const original = chrome.debugger.sendCommand;
+  let shown = true;
+  let resolvable = true;
+  const sent = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    sent.push(method);
+    if (method === 'DOM.resolveNode') {
+      if (!resolvable) throw new Error('No node with given id found');
+      return { object: { objectId: 'field' } };
+    }
+    if (method === 'Runtime.callFunctionOn') return { result: { value: shown } };
+    return original(target, method, params);
+  };
+  try {
+    const target = { tabId: s.tab.id, backendNodeId: 5 };
+    assert.equal(await sensitiveTargetState(target), 'present');
+    shown = false; // hidden (display:none, no boxes)
+    assert.equal(await sensitiveTargetState(target), 'gone');
+    resolvable = false; // removed
+    assert.equal(await sensitiveTargetState(target), 'gone');
+    // Another tab, or a frame session that is not this tab's: not present.
+    assert.equal(await sensitiveTargetState({ ...target, tabId: s.tab.id + 1 }), 'lost');
+    assert.equal(await sensitiveTargetState({ ...target, sessionId: 'unknown-frame' }), 'gone');
+    assert.ok(!sent.some((m) => m.startsWith('Input.')));
+  } finally {
+    chrome.debugger.sendCommand = original;
+  }
+});
