@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import {
+  SITE_GRANT_DURATIONS,
+  SITE_GRANT_MINUTES,
+  type SiteGrantDuration,
+} from '../../utils/sensitive-auth';
 import type { BarSpec } from '../../utils/sensitive-bar';
 import './style.css';
 
@@ -15,11 +20,14 @@ const copy = {
     source: 'Current page',
     target: 'Target website',
     scope: 'Scope',
-    scopeBody: 'Once applies to this field. Site access lasts 60 minutes and can be revoked.',
+    scopeBody:
+      'Once applies to this field. Choose a duration, then allow this site. Revoke access in the sidebar.',
     mismatchScope: 'This input only. No site-wide permission.',
     once: 'Allow once',
     anyway: 'Allow once anyway',
-    site: 'Allow site · 60 min',
+    site: 'Allow site',
+    duration: 'Site permission duration',
+    durations: ['60 min', '1 day', '7 days', '30 days', 'Until revoked'],
     deny: 'Deny',
     loading: 'Checking for a request…',
     emptyTitle: 'Nothing to approve',
@@ -47,11 +55,13 @@ const copy = {
     source: '当前网页',
     target: '目标网站',
     scope: '授权范围',
-    scopeBody: '一次授权仅用于本次填写；站点授权持续 60 分钟，可在侧栏撤销。',
+    scopeBody: '一次授权仅用于本次填写；选择有效期后，点击允许此站。可在侧栏撤销。',
     mismatchScope: '仅限本次填写，不授予整站权限。',
     once: '允许一次',
     anyway: '仍允许一次',
-    site: '允许此站60分钟',
+    site: '允许此站',
+    duration: '站点授权有效期',
+    durations: ['60分钟', '1天', '7天', '30天', '长期（直到撤销）'],
     deny: '不允许',
     loading: '正在检查待确认请求…',
     emptyTitle: '暂无待确认请求',
@@ -91,6 +101,8 @@ function ConfirmationPopup() {
   const [busy, setBusy] = useState<Decision | null>(null);
   const [ended, setEnded] = useState<'expired' | 'allowed' | 'denied' | 'failed' | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [duration, setDuration] = useState<SiteGrantDuration>(SITE_GRANT_MINUTES);
+  const requestId = useRef<string | undefined>(undefined);
   const generation = useRef(0);
   const submitting = useRef(false);
   const t = copy[locale];
@@ -102,6 +114,8 @@ function ConfirmationPopup() {
       if (current !== generation.current) return;
       if (!response?.ok) throw new Error('unavailable');
       const value: Request | null = response.value ?? null;
+      if (requestId.current !== value?.spec.id) setDuration(SITE_GRANT_MINUTES);
+      requestId.current = value?.spec.id;
       setRequest(value);
       if (value) {
         setLocale(value.locale);
@@ -155,6 +169,7 @@ function ConfirmationPopup() {
         id: request.spec.id,
         nonce: request.spec.nonce,
         decision,
+        ...(decision === 'site' ? { durationMinutes: duration } : {}),
       });
       if (result?.ok) {
         ++generation.current;
@@ -269,6 +284,33 @@ function ConfirmationPopup() {
               <p className="scope-note" id="permission-scope">
                 {mismatch ? t.mismatchScope : t.scopeBody}
               </p>
+              {!mismatch && (
+                <label className="duration-row">
+                  <span>{t.duration}</span>
+                  <select
+                    aria-label={t.duration}
+                    value={duration === null ? 'until-revoked' : String(duration)}
+                    disabled={!!busy}
+                    onChange={(event) => {
+                      const index = SITE_GRANT_DURATIONS.findIndex(
+                        (value) =>
+                          (value === null ? 'until-revoked' : String(value)) === event.target.value,
+                      );
+                      const selected = SITE_GRANT_DURATIONS[index];
+                      if (selected !== undefined) setDuration(selected);
+                    }}
+                  >
+                    {SITE_GRANT_DURATIONS.map((value, index) => (
+                      <option
+                        key={String(value)}
+                        value={value === null ? 'until-revoked' : String(value)}
+                      >
+                        {t.durations[index]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <div
                 className="action-row"
                 role="group"

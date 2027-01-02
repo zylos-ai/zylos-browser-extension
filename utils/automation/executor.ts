@@ -489,10 +489,13 @@ export async function sensitiveTargetState(target: {
     ...(target.sessionId ? { sessionId: target.sessionId } : {}),
   };
   let objectId: string | undefined;
+  // Periodic validation and the owner's answer can check the same field at
+  // once. Each check must release only its own remote objects.
+  const objectGroup = `coco-sensitive-check-${crypto.randomUUID()}`;
   try {
     const resolved = await diagnosticSend(debuggee, 'DOM.resolveNode', {
       backendNodeId: target.backendNodeId,
-      objectGroup: 'coco-sensitive-check',
+      objectGroup,
     });
     objectId = resolved?.object?.objectId;
     if (!objectId) return 'gone';
@@ -512,7 +515,7 @@ export async function sensitiveTargetState(target: {
   } finally {
     if (objectId)
       void diagnosticSend(debuggee, 'Runtime.releaseObjectGroup', {
-        objectGroup: 'coco-sensitive-check',
+        objectGroup,
       }).catch(() => {});
   }
 }

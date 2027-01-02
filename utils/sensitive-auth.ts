@@ -43,6 +43,11 @@ type OnceGrant = { requestId: string; origin: string; target: AuthTarget; expire
 export const REQUEST_TIMEOUT_MS = 2 * 60_000;
 export const ONCE_GRANT_TTL_MS = 2 * 60_000;
 export const SITE_GRANT_MINUTES = 60;
+export const SITE_GRANT_DURATIONS = [60, 1440, 10080, 43200, null] as const;
+export type SiteGrantDuration = (typeof SITE_GRANT_DURATIONS)[number];
+export function isSiteGrantDuration(value: unknown): value is SiteGrantDuration {
+  return SITE_GRANT_DURATIONS.some((duration) => duration === value);
+}
 
 const stripHash = (url: string) => {
   try {

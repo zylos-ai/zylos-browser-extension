@@ -7,7 +7,8 @@
 - Browser-managed confirmation popup for one-time code and password fields (#79).
   When an Agent action is refused, a compact popup under the toolbar icon shows
   the current and target websites and offers Allow once / Allow this site
-  (60 minutes, revocable) / Deny. It never displays the sensitive value. A
+  (60 minutes, 1 day, 7 days, 30 days or until revoked) / Deny.
+  Choosing a duration grants nothing until Allow this site is clicked. It never displays the sensitive value. A
   cross-site target gets a warning and only one-time allow or deny.
   The existing authorization checks bind one-time permission to the field,
   page, tab and task; expiry, navigation, cancellation and failed writes do not

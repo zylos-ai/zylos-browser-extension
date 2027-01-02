@@ -2375,3 +2375,66 @@ test('sensitiveTargetState reads whether the refused field is still shown, read-
     chrome.debugger.sendCommand = original;
   }
 });
+
+test("concurrent healthy sensitive field checks survive each other's remote-object cleanup", async () => {
+  const s = await observationSetup();
+  const original = chrome.debugger.sendCommand;
+  const secondEntered = deferred();
+  const firstReleased = deferred();
+  const handles = new Map();
+  let resolved = 0;
+  let released = false;
+  let deadline;
+  let checks = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'DOM.resolveNode') {
+      const objectId = `healthy-field-${++resolved}`;
+      handles.set(objectId, params.objectGroup);
+      return { object: { objectId } };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      if (params.objectId === 'healthy-field-1') {
+        // Keep check one alive until check two has resolved its own handle.
+        await secondEntered.promise;
+      } else {
+        secondEntered.resolve();
+        // Model Chrome handling the second read after the first check's
+        // cleanup. The field itself stays connected and visible throughout.
+        await firstReleased.promise;
+      }
+      if (!handles.has(params.objectId)) throw new Error('Remote object was released');
+      return { result: { value: true } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      for (const [objectId, group] of handles)
+        if (group === params.objectGroup) handles.delete(objectId);
+      if (!released) {
+        released = true;
+        firstReleased.resolve();
+      }
+      return {};
+    }
+    return original(target, method, params);
+  };
+  try {
+    const target = { tabId: s.tab.id, backendNodeId: 5 };
+    checks = [s.executor.sensitiveTargetState(target), s.executor.sensitiveTargetState(target)];
+    const outcomes = await Promise.race([
+      Promise.all(checks),
+      new Promise((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error('Concurrent field checks did not settle')),
+          2000,
+        );
+      }),
+    ]);
+    assert.deepEqual(outcomes, ['present', 'present']);
+  } finally {
+    clearTimeout(deadline);
+    secondEntered.resolve();
+    firstReleased.resolve();
+    await Promise.allSettled(checks);
+    await s.executor.release(false);
+    chrome.debugger.sendCommand = original;
+  }
+});

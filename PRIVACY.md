@@ -78,8 +78,9 @@ Filling password, key and one-time-code (OTP) fields needs two separate
 switches (#54, #68). The first is the site rule: the field's own frame must be
 on a site where actions are allowed. The second is a credential-entry
 permission for one exact origin (scheme, host and port), with its own expiry:
-60 minutes (from the native confirmation popup), 1 day, 7 days, 30 days or long-term (no
-expiry until you revoke it). Site rules
+60 minutes, 1 day, 7 days, 30 days or long-term (no expiry until you revoke it).
+The native confirmation popup defaults to 60 minutes; selecting a duration does
+not grant access without clicking Allow this site. Site rules
 of any kind, including domain and pattern rules, cannot grant password entry by
 themselves; only an exact-origin credential-entry permission can. Both switches
 are off by default and only the local extension UI can turn them on: the

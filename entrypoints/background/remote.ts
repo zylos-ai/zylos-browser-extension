@@ -204,6 +204,7 @@ import {
 import { credentialNote, inlineConfirmNote } from '../../utils/otp-instructions';
 import {
   SITE_GRANT_MINUTES,
+  isSiteGrantDuration,
   originOf,
   sensitiveAuth,
   type AuthRequest,
@@ -2573,11 +2574,14 @@ export function startRemoteBackground() {
         };
       }
       const { id, nonce, decision, tabId } = message;
+      const durationMinutes =
+        message.durationMinutes === undefined ? SITE_GRANT_MINUTES : message.durationMinutes;
       if (
         typeof id !== 'string' ||
         typeof nonce !== 'string' ||
         typeof tabId !== 'number' ||
-        (decision !== 'once' && decision !== 'site' && decision !== 'deny')
+        (decision !== 'once' && decision !== 'site' && decision !== 'deny') ||
+        (decision === 'site' && !isSiteGrantDuration(durationMinutes))
       )
         return { ok: false, error: 'stale' };
       const pending = sensitiveAuth.verify(id, nonce, tabId);
@@ -2596,7 +2600,7 @@ export function startRemoteBackground() {
       if (!sensitiveAuth.verify(id, nonce, tabId)) return { ok: false, error: 'stale' };
       if (decision === 'site' && !pending.mismatch) {
         try {
-          await grantSiteCredential(pending.targetOrigin, SITE_GRANT_MINUTES);
+          await grantSiteCredential(pending.targetOrigin, durationMinutes as number | null);
         } catch (error) {
           sensitiveAuth.decide(id, nonce, 'deny', tabId);
           sensitiveAuth.invalidateTab(tabId, 'deny');

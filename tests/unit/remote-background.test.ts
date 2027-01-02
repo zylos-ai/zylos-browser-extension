@@ -2369,7 +2369,7 @@ describe('decision transport background', () => {
       'en',
     );
     const bar = messageHandlers.find((h) => h !== internal)!;
-    const answer = (decision: string) =>
+    const answer = (decision: string, extra: Record<string, unknown> = {}) =>
       bar(
         {
           type: 'zylos-sensitive-auth-decision',
@@ -2377,6 +2377,7 @@ describe('decision transport background', () => {
           id: spec.id,
           nonce: spec.nonce,
           decision,
+          ...extra,
         },
         { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') },
         () => {},
@@ -2387,6 +2388,40 @@ describe('decision transport background', () => {
       );
     return { ws, executeScript, target, answer, sensitiveAuth, notes, spec };
   }
+
+  it.each([60, 1440, 10080, 43200, null])(
+    'the native site answer persists the selected duration %s on the exact origin',
+    async (durationMinutes) => {
+      const card = await cardRefusal();
+      const before = Date.now();
+      card.answer('site', { durationMinutes });
+      await flush();
+      await flush();
+      const credentials = ((await state()).siteAccess as any).credentials;
+      expect(credentials).toHaveLength(1);
+      expect(credentials[0].origin).toBe('https://example.com');
+      if (durationMinutes === null) expect(credentials[0].expiresAt).toBeNull();
+      else {
+        expect(credentials[0].expiresAt).toBeGreaterThanOrEqual(before + durationMinutes * 60000);
+        expect(credentials[0].expiresAt).toBeLessThanOrEqual(Date.now() + durationMinutes * 60000);
+      }
+      expect(card.notes()).toMatchObject([{ status: 'allowed-site' }]);
+    },
+  );
+
+  it.each([0, 5, 61, 1440.5, 43201, '1440', false, {}, []])(
+    'an unsupported native site duration %j leaves the request pending without a grant',
+    async (durationMinutes) => {
+      const card = await cardRefusal();
+      card.answer('site', { durationMinutes });
+      await flush();
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      card.answer('deny');
+      await flush();
+    },
+  );
 
   it('only the native popup can read a value-free pending confirmation', async () => {
     const card = await cardRefusal();
