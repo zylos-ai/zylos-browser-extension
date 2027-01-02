@@ -1,4 +1,5 @@
 import { exportSpreadsheet } from './task-download';
+import { sensitiveAuth } from '../sensitive-auth';
 import { PageActions, type ElementRef, type Target } from './page-actions';
 import {
   diagnosticSend,
@@ -469,6 +470,54 @@ function fail(code: string, message = code): never {
 function stopped(reason: DiagnosticReason): never {
   recordDiagnostic('stopped', reason, { source: 'executor', level: 'warn' });
   throw Object.assign(new Error('STOPPED'), { code: 'STOPPED' });
+}
+/**
+ * Read-only check for a pending in-page confirmation (#79): is the refused field
+ * still on the page and rendered? 'lost' means control of the tab is gone.
+ * Works for fields in frames through their CDP session. Sends no input.
+ */
+export async function sensitiveTargetState(target: {
+  tabId: number;
+  backendNodeId: number;
+  sessionId?: string;
+}): Promise<'present' | 'gone' | 'lost'> {
+  if (!control || control.tabId !== target.tabId || recovery) return 'lost';
+  if (target.sessionId && frameSessions().get(target.sessionId)?.tabId !== target.tabId)
+    return 'gone';
+  const debuggee = {
+    tabId: target.tabId,
+    ...(target.sessionId ? { sessionId: target.sessionId } : {}),
+  };
+  let objectId: string | undefined;
+  // Periodic validation and the owner's answer can check the same field at
+  // once. Each check must release only its own remote objects.
+  const objectGroup = `coco-sensitive-check-${crypto.randomUUID()}`;
+  try {
+    const resolved = await diagnosticSend(debuggee, 'DOM.resolveNode', {
+      backendNodeId: target.backendNodeId,
+      objectGroup,
+    });
+    objectId = resolved?.object?.objectId;
+    if (!objectId) return 'gone';
+    const shown = await diagnosticSend(debuggee, 'Runtime.callFunctionOn', {
+      objectId,
+      returnByValue: true,
+      functionDeclaration: `function () {
+        if (!this.isConnected || this.getClientRects().length === 0) return false;
+        const style = getComputedStyle(this);
+        return style.visibility !== 'hidden' && style.display !== 'none';
+      }`,
+    });
+    return shown?.result?.value === true ? 'present' : 'gone';
+  } catch {
+    // Node no longer resolvable (removed, document replaced) or session gone.
+    return control && control.tabId === target.tabId ? 'gone' : 'lost';
+  } finally {
+    if (objectId)
+      void diagnosticSend(debuggee, 'Runtime.releaseObjectGroup', {
+        objectGroup,
+      }).catch(() => {});
+  }
 }
 export const currentGrant = () => (control && grant ? { ...grant } : null);
 export const currentControl = () => (control ? { ...control, tabIds: [...control.tabIds] } : null);
@@ -2620,6 +2669,11 @@ async function executeInternal(
     sessionId?: string,
   ): Promise<any> {
     check();
+    // While the owner's in-page confirmation is pending on this tab, no Agent input
+    // reaches it: any click on the card must come from the user. Every Input.*
+    // command, including those from sendCdp and dispatchPointer, passes here.
+    if (method.startsWith('Input.') && sensitiveAuth.hasPending(lease.id))
+      fail('SENSITIVE_INPUT', 'Owner confirmation pending on this page; Agent input is paused');
     const tab = await chrome.tabs.get(lease.id);
     check();
     if (!inScope(tab, session) || !inspectable(tab) || tab.url !== lease.url) fail('PAGE_CHANGED');
@@ -2797,6 +2851,7 @@ async function executeInternal(
     refs,
     generation: startGeneration,
     dragData: () => dragData,
+    tabId: lease.id,
     ...(checkpoint
       ? {
           onInputPrepared: (state: unknown, focused = false) => {

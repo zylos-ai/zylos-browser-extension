@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- Browser-managed confirmation popup for one-time code and password fields (#79).
+  When an Agent action is refused, a compact popup under the toolbar icon shows
+  the current and target websites and offers Allow once / Allow this site
+  (60 minutes, 1 day, 7 days, 30 days or until revoked) / Deny.
+  Choosing a duration grants nothing until Allow this site is clicked. It never displays the sensitive value. A
+  cross-site target gets a warning and only one-time allow or deny.
+  The existing authorization checks bind one-time permission to the field,
+  page, tab and task; expiry, navigation, cancellation and failed writes do not
+  leave a reusable permission. The task waits up to 2 minutes for the answer.
+  Closing the popup leaves the request pending and the toolbar can reopen it;
+  browser window resizing is not itself a rejection. The website cannot restyle
+  or reposition the native popup. If it cannot open, the original sidebar
+  request stays available. Ordinary toolbar clicks still open the sidebar
+  whenever no confirmation is pending.
+
 ## [0.20.4] - 2026-12-18
 
 Upgrade together with zylos-browser-remote 0.14.1 for task file downloads up to

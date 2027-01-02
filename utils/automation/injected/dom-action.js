@@ -48,6 +48,10 @@ function domAction(action, option, policy) {
       text: (this.innerText || this.textContent || '').slice(0, 4000),
       ariaLabel: this.getAttribute('aria-label')?.slice(0, 512),
       title: this.getAttribute('title')?.slice(0, 512),
+      // Value-free field label, shown under the confirmation card's details (#79).
+      label: this.labels?.[0]
+        ? (this.labels[0].innerText || this.labels[0].textContent || '').slice(0, 512)
+        : undefined,
       href:
         /^(A|AREA)$/.test(this.tagName) && typeof this.href === 'string' && this.href.length <= 4000
           ? this.href

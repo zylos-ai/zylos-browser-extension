@@ -2297,3 +2297,144 @@ test('a hung Chrome call during popup adoption cannot wedge the popup queue (OPE
   }
   await s.executor.release(false);
 });
+
+test('Agent input cannot decide a pending in-page confirmation card', async () => {
+  const s = await observationSetup();
+  const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+  const original = chrome.debugger.sendCommand;
+  const inputs = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method.startsWith('Input.')) inputs.push(method);
+    return original(target, method, params);
+  };
+  try {
+    const request = sensitiveAuth.request({
+      sourceUrl: s.tab.url,
+      target: {
+        tabId: s.tab.id,
+        pageUrl: s.tab.url,
+        frameUrl: s.tab.url,
+        backendNodeId: 1,
+        kind: 'otp',
+      },
+    });
+    assert.ok(request && sensitiveAuth.hasPending(s.tab.id));
+    // Coordinates, keys and typing all stop before any native input is sent.
+    for (const command of [
+      { op: 'click', x: 100, y: 100 },
+      { op: 'keypress', key: 'Enter' },
+    ])
+      await assert.rejects(s.executor.execute(command, Date.now() + 10000), (error) => {
+        assert.equal(error.code, 'SENSITIVE_INPUT');
+        return true;
+      });
+    assert.deepEqual(inputs, []);
+    sensitiveAuth.invalidateTab(s.tab.id, 'test');
+    await s.executor.execute({ op: 'click', x: 100, y: 100 }, Date.now() + 10000);
+    assert.ok(inputs.includes('Input.dispatchMouseEvent'));
+  } finally {
+    chrome.debugger.sendCommand = original;
+  }
+});
+
+test('sensitiveTargetState reads whether the refused field is still shown, read-only', async () => {
+  const s = await observationSetup();
+  const { sensitiveTargetState } = await import('../../utils/automation/executor');
+  const original = chrome.debugger.sendCommand;
+  let shown = true;
+  let resolvable = true;
+  const sent = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    sent.push(method);
+    if (method === 'DOM.resolveNode') {
+      if (!resolvable) throw new Error('No node with given id found');
+      return { object: { objectId: 'field' } };
+    }
+    if (method === 'Runtime.callFunctionOn') return { result: { value: shown } };
+    return original(target, method, params);
+  };
+  try {
+    const target = { tabId: s.tab.id, backendNodeId: 5 };
+    assert.equal(await sensitiveTargetState(target), 'present');
+    shown = false; // hidden (display:none, no boxes)
+    assert.equal(await sensitiveTargetState(target), 'gone');
+    resolvable = false; // removed
+    assert.equal(await sensitiveTargetState(target), 'gone');
+    // Another tab, or a frame session that is not this tab's: not present.
+    assert.equal(await sensitiveTargetState({ ...target, tabId: s.tab.id + 1 }), 'lost');
+    // The node seam would otherwise report a live field. A missing frame must
+    // be refused before querying an untracked CDP session, independently of
+    // whether a prior test happened to make the node unresolvable.
+    shown = true;
+    resolvable = true;
+    const beforeUnknownFrame = sent.length;
+    assert.equal(await sensitiveTargetState({ ...target, sessionId: 'unknown-frame' }), 'gone');
+    assert.equal(sent.length, beforeUnknownFrame);
+    assert.ok(!sent.some((m) => m.startsWith('Input.')));
+  } finally {
+    chrome.debugger.sendCommand = original;
+  }
+});
+
+test("concurrent healthy sensitive field checks survive each other's remote-object cleanup", async () => {
+  const s = await observationSetup();
+  const original = chrome.debugger.sendCommand;
+  const secondEntered = deferred();
+  const firstReleased = deferred();
+  const handles = new Map();
+  let resolved = 0;
+  let released = false;
+  let deadline;
+  let checks = [];
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'DOM.resolveNode') {
+      const objectId = `healthy-field-${++resolved}`;
+      handles.set(objectId, params.objectGroup);
+      return { object: { objectId } };
+    }
+    if (method === 'Runtime.callFunctionOn') {
+      if (params.objectId === 'healthy-field-1') {
+        // Keep check one alive until check two has resolved its own handle.
+        await secondEntered.promise;
+      } else {
+        secondEntered.resolve();
+        // Model Chrome handling the second read after the first check's
+        // cleanup. The field itself stays connected and visible throughout.
+        await firstReleased.promise;
+      }
+      if (!handles.has(params.objectId)) throw new Error('Remote object was released');
+      return { result: { value: true } };
+    }
+    if (method === 'Runtime.releaseObjectGroup') {
+      for (const [objectId, group] of handles)
+        if (group === params.objectGroup) handles.delete(objectId);
+      if (!released) {
+        released = true;
+        firstReleased.resolve();
+      }
+      return {};
+    }
+    return original(target, method, params);
+  };
+  try {
+    const target = { tabId: s.tab.id, backendNodeId: 5 };
+    checks = [s.executor.sensitiveTargetState(target), s.executor.sensitiveTargetState(target)];
+    const outcomes = await Promise.race([
+      Promise.all(checks),
+      new Promise((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error('Concurrent field checks did not settle')),
+          2000,
+        );
+      }),
+    ]);
+    assert.deepEqual(outcomes, ['present', 'present']);
+  } finally {
+    clearTimeout(deadline);
+    secondEntered.resolve();
+    firstReleased.resolve();
+    await Promise.allSettled(checks);
+    await s.executor.release(false);
+    chrome.debugger.sendCommand = original;
+  }
+});

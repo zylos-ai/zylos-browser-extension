@@ -19,6 +19,9 @@ const executor = vi.hoisted(() => ({
   currentGrant: vi.fn((): null | { url: string; title: string } => null),
   browserPageVersion: vi.fn(() => 'page-1'),
   controlLossRevision: vi.fn(() => 0),
+  sensitiveTargetState: vi.fn(
+    async (_: unknown): Promise<'present' | 'gone' | 'lost'> => 'present',
+  ),
   diagnosticNavigationRevision: vi.fn(() => 0),
   execute: vi.fn(async (c: { op: string }, _deadline: number) => ({ ran: c.op })),
   onState: vi.fn(),
@@ -116,6 +119,7 @@ const toDraft = (value: unknown) => {
   const { text, attachments = [], ...rest } = m;
   return { ...rest, message: { role: 'user', content: [{ type: 'text', text }, ...attachments] } };
 };
+let messageHandlers: Handler[] = [];
 const ask = (m: unknown) =>
   new Promise<{ ok: boolean; value?: Record<string, unknown>; error?: string }>((resolve) =>
     internal(toDraft(m), {}, (v) => resolve(v as never)),
@@ -127,6 +131,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sockets = [];
   broadcasts = [];
+  messageHandlers = [];
   storage = {
     remoteConfig: { relayUrl: 'wss://agent.example/browser-remote/ext', key: KEY, enabled: true },
   };
@@ -147,13 +152,16 @@ beforeEach(() => {
   vi.stubGlobal('chrome', {
     runtime: {
       getManifest: () => ({ version: '0.17.0' }),
+      getContexts: vi.fn(async () => []),
       id: 'x'.repeat(32),
+      getURL: (path: string) => `chrome-extension://${'x'.repeat(32)}/${path}`,
       onConnect: { addListener: vi.fn() },
       sendMessage: vi.fn(async (m: unknown) => {
         broadcasts.push(m);
       }),
       onMessage: {
         addListener: (h: Handler) => {
+          messageHandlers.push(h);
           internal = h;
         },
       },
@@ -173,17 +181,35 @@ beforeEach(() => {
       },
     },
     alarms: { create: vi.fn(), onAlarm: { addListener: vi.fn() } },
-    sidePanel: { setPanelBehavior: vi.fn(async () => {}) },
+    action: {
+      setPopup: vi.fn(async () => {}),
+      setBadgeText: vi.fn(async () => {}),
+      setBadgeBackgroundColor: vi.fn(async () => {}),
+      openPopup: vi.fn(async () => {}),
+      onClicked: { addListener: vi.fn() },
+    },
+    sidePanel: { setPanelBehavior: vi.fn(async () => {}), open: vi.fn(async () => {}) },
     windows: { getLastFocused: vi.fn(async () => ({ id: 1, incognito: false })) },
     debugger: { onEvent: { addListener: vi.fn() }, sendCommand: vi.fn(async () => {}) },
     webNavigation: { getFrame: vi.fn() },
     tabs: {
       query: vi.fn(async () => [{ id: 3, windowId: 1 }]),
+      get: vi.fn(async (tabId: number) => ({
+        id: tabId,
+        windowId: 1,
+        url: 'https://example.com/login',
+      })),
       onRemoved: { addListener: vi.fn() },
     },
   });
 });
-afterEach(() => {
+afterEach(async () => {
+  // Confirmation state is module-wide: never leak a pending request or grant.
+  (chrome as any).scripting ??= { executeScript: async () => [] };
+  (await import('../../utils/sensitive-auth')).sensitiveAuth.invalidateAll('test-reset');
+  // Drain queued browser UI cleanup before replacing the extension globals.
+  await (await import('../../utils/sensitive-popup')).hideSensitivePopup(7);
+  await flush();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -267,6 +293,17 @@ const respond = async (
 };
 
 describe('decision transport background', () => {
+  it('an ordinary toolbar click opens the sidebar for its window', async () => {
+    await bootConnected();
+    expect(chrome.sidePanel.setPanelBehavior).toHaveBeenCalledWith({
+      openPanelOnActionClick: false,
+    });
+    const clicked = vi.mocked(chrome.action.onClicked.addListener).mock.calls[0]![0];
+    clicked({ id: 7, windowId: 3 } as chrome.tabs.Tab);
+    expect(chrome.sidePanel.open).toHaveBeenCalledWith({ windowId: 3 });
+    expect(chrome.action.openPopup).not.toHaveBeenCalled();
+  });
+
   it('启动时把本地存储限制为仅扩展可信上下文可读', async () => {
     await bootConnected();
     expect(chrome.storage.local.setAccessLevel).toHaveBeenCalledWith({
@@ -958,7 +995,7 @@ describe('decision transport background', () => {
   });
   it('Stop while waiting for the first page prevents a late agent request', async () => {
     const ws = await taskStartSetup();
-    vi.mocked(chrome.tabs.get).mockResolvedValue({
+    vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
       id: 20,
       windowId: 1,
       status: 'loading',
@@ -1018,7 +1055,7 @@ describe('decision transport background', () => {
     'control lost while waiting for the first page (%s) is reported as %s (#53)',
     async (cause, code) => {
       const ws = await taskStartSetup();
-      vi.mocked(chrome.tabs.get).mockResolvedValue({
+      vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
         id: 20,
         windowId: 1,
         status: 'loading',
@@ -2174,12 +2211,26 @@ describe('decision transport background', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(['disconnected', 'reconnecting']).toContain((await state()).recovery);
   });
-  async function refusedField(frameUrl?: string, before?: () => Promise<void>, targetField = true) {
+  async function refusedField(
+    frameUrl?: string,
+    before?: () => Promise<void>,
+    targetField = true,
+    confirm?: unknown,
+  ) {
     const ws = await bootConnected();
     await before?.();
     const request = await selectPage(ws);
     const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
     executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 7,
+      tabIds: [7],
+      windowId: 1,
+      phase: 'ready',
+    });
+    executor.controlLossRevision.mockReturnValue(0);
+    executor.sensitiveTargetState.mockResolvedValue('present');
     vi.mocked(
       chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
     ).mockResolvedValue([tab]);
@@ -2193,6 +2244,7 @@ describe('decision transport background', () => {
       });
       if (frameUrl) Object.defineProperty(error, 'frameUrl', { value: frameUrl });
       Object.defineProperty(error, 'targetField', { value: targetField });
+      if (confirm) Object.defineProperty(error, 'confirm', { value: confirm });
       throw error;
     });
     await respond(ws, request, {
@@ -2202,6 +2254,834 @@ describe('decision transport background', () => {
     await flush();
     return ws;
   }
+
+  it('the native popup gives one answer per refusal and the waiting task receives it', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const confirm = {
+      target: {
+        tabId: 7,
+        pageUrl: 'https://example.com/login',
+        frameUrl: 'https://example.com/login',
+        backendNodeId: 5,
+        kind: 'password',
+      },
+      label: 'Password',
+    };
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      confirm,
+    );
+    expect(executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.openPopup).toHaveBeenCalledWith({ windowId: 1 });
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    const spec = (await import('../../utils/sensitive-bar')).barSpec(
+      sensitiveAuth.pendingRequests()[0]!,
+      'en',
+    );
+    expect(spec.text.question).toContain('example.com');
+    // The round is still waiting for the owner: no result was sent yet.
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    const bar = messageHandlers.find((h) => h !== internal)!;
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
+    // A message with the wrong nonce, another tab or another frame decides
+    // nothing, and a "site" answer grants nothing before it is verified.
+    for (const [nonce, from] of [
+      ['x', sender],
+      [spec.nonce, { ...sender, tab: { id: 8 } }],
+      [spec.nonce, { ...sender, url: chrome.runtime.getURL('sidepanel.html') }],
+    ] as const)
+      bar(
+        { type: 'zylos-sensitive-auth-decision', tabId: 7, id: spec.id, nonce, decision: 'site' },
+        from,
+        () => {},
+      );
+    await flush();
+    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
+    bar(
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: 'x',
+        decision: 'once',
+      },
+      sender,
+      () => {},
+    );
+    bar(
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: spec.nonce,
+        decision: 'once',
+      },
+      { ...sender, tab: { id: 7 } },
+      () => {},
+    );
+    await flush();
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before);
+    bar(
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: spec.nonce,
+        decision: 'once',
+      },
+      sender,
+      () => {},
+    );
+    await flush();
+    await flush();
+    const answered = ws.last('agent-request')! as any;
+    const owner = (answered.execution.results as any[]).filter(
+      (r) => r.method === 'owner-permission',
+    );
+    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-once' }]);
+    expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
+  });
+
+  async function cardRefusal(frameUrl = 'https://example.com/login') {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const target = {
+      tabId: 7,
+      pageUrl: 'https://example.com/login',
+      frameUrl,
+      backendNodeId: 5,
+      kind: 'password' as const,
+    };
+    const ws = await refusedField(
+      frameUrl === target.pageUrl ? undefined : frameUrl,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      { target, label: 'Password' },
+    );
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    const spec = (await import('../../utils/sensitive-bar')).barSpec(
+      sensitiveAuth.pendingRequests()[0]!,
+      'en',
+    );
+    const bar = messageHandlers.find((h) => h !== internal)!;
+    const answer = (decision: string, extra: Record<string, unknown> = {}) =>
+      bar(
+        {
+          type: 'zylos-sensitive-auth-decision',
+          tabId: 7,
+          id: spec.id,
+          nonce: spec.nonce,
+          decision,
+          ...extra,
+        },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') },
+        () => {},
+      );
+    const notes = () =>
+      ((ws.last('agent-request') as any).execution.results as any[]).filter(
+        (r) => r.method === 'owner-permission',
+      );
+    return { ws, executeScript, target, answer, sensitiveAuth, notes, spec };
+  }
+
+  it.each([60, 1440, 10080, 43200, null])(
+    'the native site answer persists the selected duration %s on the exact origin',
+    async (durationMinutes) => {
+      const card = await cardRefusal();
+      const before = Date.now();
+      card.answer('site', { durationMinutes });
+      await flush();
+      await flush();
+      const credentials = ((await state()).siteAccess as any).credentials;
+      expect(credentials).toHaveLength(1);
+      expect(credentials[0].origin).toBe('https://example.com');
+      if (durationMinutes === null) expect(credentials[0].expiresAt).toBeNull();
+      else {
+        expect(credentials[0].expiresAt).toBeGreaterThanOrEqual(before + durationMinutes * 60000);
+        expect(credentials[0].expiresAt).toBeLessThanOrEqual(Date.now() + durationMinutes * 60000);
+      }
+      expect(card.notes()).toMatchObject([{ status: 'allowed-site' }]);
+    },
+  );
+
+  it.each([0, 5, 61, 1440.5, 43201, '1440', false, {}, []])(
+    'an unsupported native site duration %j leaves the request pending without a grant',
+    async (durationMinutes) => {
+      const card = await cardRefusal();
+      card.answer('site', { durationMinutes });
+      await flush();
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      card.answer('deny');
+      await flush();
+    },
+  );
+
+  it('only the native popup can read a value-free pending confirmation', async () => {
+    const card = await cardRefusal();
+    const listener = messageHandlers.find((h) => h !== internal)!;
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
+    const reply = vi.fn();
+    listener({ type: 'sensitive-confirm-read' }, sender, reply);
+    await flush();
+    expect(reply).toHaveBeenCalledWith({
+      ok: true,
+      value: { tabId: 7, spec: card.spec, locale: 'en' },
+    });
+    expect(chrome.windows.getLastFocused).toHaveBeenCalled();
+    expect(chrome.tabs.query).toHaveBeenLastCalledWith({ active: true, windowId: 1 });
+    expect(JSON.stringify(reply.mock.calls)).not.toContain('secret');
+    for (const forged of [
+      { ...sender, tab: { id: 7 } },
+      { ...sender, tab: { id: 7 }, frameId: 3 },
+      { ...sender, url: 'https://example.com/login' },
+      { ...sender, url: chrome.runtime.getURL('sidepanel.html') },
+      { ...sender, url: `${sender.url}?forged=1` },
+      { ...sender, id: 'another-extension' },
+      { id: chrome.runtime.id },
+    ]) {
+      const rejected = vi.fn();
+      listener({ type: 'sensitive-confirm-read' }, forged, rejected);
+      await flush();
+      expect(rejected.mock.calls.some(([response]) => response?.value?.spec)).toBe(false);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    }
+  });
+
+  it('an authentic popup cannot decide another tab or an inactive target', async () => {
+    const card = await cardRefusal();
+    const listener = messageHandlers.find((h) => h !== internal)!;
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
+    listener(
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 8,
+        id: card.spec.id,
+        nonce: card.spec.nonce,
+        decision: 'site',
+      },
+      sender,
+      () => {},
+    );
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 8, windowId: 1 } as chrome.tabs.Tab]);
+    card.answer('site');
+    await flush();
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
+  });
+
+  it.each(['https://example.com/next', 'https://attacker.example/login'])(
+    'a pending confirmation cannot authorize after the tab URL changed to %s',
+    async (url) => {
+      const card = await cardRefusal();
+      vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
+        id: 7,
+        windowId: 1,
+        url,
+      } as chrome.tabs.Tab);
+      card.answer('site');
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+    },
+  );
+
+  it('a hash change keeps a confirmation bound to the same document', async () => {
+    const card = await cardRefusal();
+    vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
+      id: 7,
+      windowId: 1,
+      url: `${card.target.pageUrl}#step2`,
+    } as chrome.tabs.Tab);
+    card.answer('once');
+    await flush();
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+  });
+
+  it.each(['gone', 'lost'] as const)(
+    'a %s field cannot be authorized between validity checks',
+    async (field) => {
+      const card = await cardRefusal();
+      executor.sensitiveTargetState.mockResolvedValueOnce(field);
+      card.answer('site');
+      await flush();
+      expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+    },
+  );
+
+  it('a decision cannot authorize a request invalidated while its field is checked', async () => {
+    const card = await cardRefusal();
+    let finish!: (value: 'present') => void;
+    executor.sensitiveTargetState.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    card.answer('site');
+    await flush();
+    expect(finish).toBeTypeOf('function');
+    card.sensitiveAuth.invalidateAll('navigation');
+    finish('present');
+    await flush();
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
+  });
+
+  it.each(['done', 'blocked'] as const)(
+    'normal %s completion discards an unused one-time permission',
+    async (kind) => {
+      const card = await cardRefusal();
+      card.answer('once');
+      await flush();
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      await respond(card.ws, card.ws.last('agent-request')!, { kind, text: 'Task ended' }, 2);
+      await flush();
+      expect((await state()).loopActive).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    },
+  );
+
+  it.each(['onCommitted', 'onHistoryStateUpdated'] as const)(
+    'a top-frame %s navigation discards an unused permission before another write',
+    async (event) => {
+      const addListener = vi.fn();
+      (chrome.webNavigation as any)[event] = { addListener };
+      const card = await cardRefusal();
+      card.answer('once');
+      await flush();
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      const navigate = addListener.mock.calls[0]![0];
+      navigate({ tabId: 7, frameId: 1 });
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      navigate({ tabId: 7, frameId: 0 });
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    },
+  );
+
+  it.each(['https://unrelated.example/login', undefined])(
+    'a matching-token message with sender URL %s cannot decide a card from another origin',
+    async (url) => {
+      const card = await cardRefusal();
+      const { spec } = card;
+      const before = card.ws.frames.filter((f) => f.type === 'agent-request').length;
+      const bar = messageHandlers.find((h) => h !== internal)!;
+      try {
+        bar(
+          {
+            type: 'zylos-sensitive-auth-decision',
+            tabId: 7,
+            id: spec.id,
+            nonce: spec.nonce,
+            decision: 'site',
+          },
+          { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url },
+          () => {},
+        );
+        await flush();
+        await flush();
+        expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+        expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+        expect(((await state()).siteAccess as any).credentials).toEqual([]);
+        expect(card.ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before);
+      } finally {
+        card.sensitiveAuth.invalidateAll('test-cleanup');
+        await flush();
+        await flush();
+      }
+    },
+  );
+
+  it('a failed credential save declines the card without a permission or a dangling wait', async () => {
+    const card = await cardRefusal();
+    let refusedWrites = 0;
+    vi.mocked(chrome.storage.local.set).mockImplementation(async (obj) => {
+      const siteAccess = (obj as Record<string, any>).siteAccess;
+      if (siteAccess?.credentials?.some((entry: any) => entry.origin === 'https://example.com')) {
+        refusedWrites++;
+        throw new Error('Credential storage unavailable');
+      }
+      Object.assign(storage, obj);
+    });
+    try {
+      card.answer('site');
+      await flush();
+      await flush();
+      expect(refusedWrites).toBe(1);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.notes()).toMatchObject([{ permission: 'inline-confirm', status: 'declined' }]);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      expect((storage.siteAccess as any)?.credentials ?? []).toEqual([]);
+      expect((await state()).error).toBeTruthy();
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('an unanswered card expires with the sidebar fallback still available', async () => {
+    const card = await validCard();
+    try {
+      const { REQUEST_TIMEOUT_MS } = await import('../../utils/sensitive-auth');
+      // Exercise the background wait's actual expiry timer. The auth factory's
+      // clock-driven sweep is covered separately with its injectable clock;
+      // this case guards the unanswered round and usable sidebar fallback.
+      await idle(card.ws, REQUEST_TIMEOUT_MS + 100);
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.notes()).toMatchObject([{ permission: 'inline-confirm', status: 'unanswered' }]);
+      expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('an unavailable native popup returns the existing sidebar request with no permission', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: false }]);
+    vi.mocked(chrome.action.openPopup).mockRejectedValueOnce(new Error('Popup unavailable'));
+    const target = {
+      tabId: 7,
+      pageUrl: 'https://example.com/login',
+      frameUrl: 'https://example.com/login',
+      backendNodeId: 5,
+      kind: 'password' as const,
+    };
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      { target, label: 'Password' },
+    );
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    expect(sensitiveAuth.hasPending(7)).toBe(false);
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    expect((ws.last('agent-request') as any).execution.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          permission: 'credential-entry',
+          status: 'requested',
+          origin: 'https://example.com',
+        }),
+      ]),
+    );
+  });
+
+  it.each([
+    {
+      frameUrl: 'https://example.com/login',
+      mode: 'credential',
+      status: 'allowed-site',
+      granted: true,
+    },
+    {
+      frameUrl: 'https://login.other.test/frame',
+      mode: 'mismatch',
+      status: 'declined',
+      granted: false,
+    },
+  ])(
+    'a site answer from a $mode card yields $status and persists credentials only when allowed',
+    async ({ frameUrl, mode, status, granted }) => {
+      const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+      const target = {
+        tabId: 7,
+        pageUrl: 'https://example.com/login',
+        frameUrl,
+        backendNodeId: 5,
+        kind: 'password' as const,
+      };
+      const ws = await refusedField(
+        frameUrl,
+        async () => {
+          (chrome as any).scripting = { executeScript };
+        },
+        true,
+        { target, label: 'Password' },
+      );
+      const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+      const spec = (await import('../../utils/sensitive-bar')).barSpec(
+        sensitiveAuth.pendingRequests()[0]!,
+        'en',
+      );
+      expect(spec.mode).toBe(mode);
+      const { sitePasswordAllowed, siteOtpAllowed } = await import('../../utils/site-access');
+      const origin = new URL(frameUrl).origin;
+      expect(sitePasswordAllowed(frameUrl)).toBe(false);
+      const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+      const bar = messageHandlers.find((h) => h !== internal)!;
+      // Correct nonce and native popup sender: this reaches the mismatch
+      // guard, rather than being rejected earlier as a forged message.
+      bar(
+        {
+          type: 'zylos-sensitive-auth-decision',
+          tabId: 7,
+          id: spec.id,
+          nonce: spec.nonce,
+          decision: 'site',
+        },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') },
+        () => {},
+      );
+      await flush();
+      await flush();
+      const results = (ws.last('agent-request') as any).execution.results as any[];
+      expect(ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before + 1);
+      expect(results.filter((r) => r.permission === 'inline-confirm')).toMatchObject([{ status }]);
+      expect(sensitiveAuth.hasPending(7)).toBe(false);
+      expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+      // Assert the real side effect as well as the response: the state machine
+      // may reject "site" after a buggy handler has already saved a credential.
+      expect(sitePasswordAllowed(frameUrl)).toBe(granted);
+      expect(siteOtpAllowed(frameUrl)).toBe(granted);
+      const persisted = (storage.siteAccess as any)?.credentials ?? [];
+      const published = ((await state()).siteAccess as any).credentials;
+      if (granted) {
+        expect(persisted).toMatchObject([{ origin, expiresAt: Date.now() + 60 * 60_000 }]);
+        expect(published).toMatchObject([{ origin }]);
+      } else {
+        expect(persisted).toEqual([]);
+        expect(published).toEqual([]);
+        expect(sitePasswordAllowed(target.pageUrl)).toBe(false);
+      }
+    },
+  );
+
+  // The 500 ms validity check (#79 R5): a valid request keeps waiting; any change
+  // ends the wait at once, drops the card and leaves no permission.
+  async function validCard(frameUrl = 'https://example.com/login') {
+    executor.controlLossRevision.mockReturnValue(0);
+    const card = await cardRefusal(frameUrl);
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 7,
+      tabIds: [7],
+      windowId: 1,
+      phase: 'ready',
+    });
+    executor.controlLossRevision.mockReturnValue(0);
+    executor.sensitiveTargetState.mockResolvedValue('present');
+    (chrome.tabs as any).get = vi.fn(async () => ({
+      id: 7,
+      windowId: 1,
+      url: 'https://example.com/login',
+    }));
+    const rounds = () => card.ws.frames.filter((f) => f.type === 'agent-request').length;
+    const before = rounds();
+    await vi.advanceTimersByTimeAsync(1600);
+    await flush();
+    // Still valid after three checks: the task keeps waiting for the owner.
+    expect(rounds()).toBe(before);
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    return { ...card, rounds, before };
+  }
+  const endsWith = async (
+    card: Awaited<ReturnType<typeof validCard>>,
+    status: string,
+    checkRounds = true,
+  ) => {
+    await vi.advanceTimersByTimeAsync(600);
+    await flush();
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    if (checkRounds) expect(card.rounds()).toBe(card.before + 1);
+    expect(card.notes().filter((n) => n.permission === 'inline-confirm')).toMatchObject([
+      { status },
+    ]);
+    expect(card.executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
+  };
+
+  it('validity check: losing control of the tab ends the wait (debugger bar Cancel)', async () => {
+    const card = await validCard();
+    executor.controlLossRevision.mockReturnValue(1);
+    await endsWith(card, 'withdrawn');
+  });
+
+  it('validity check: a rejected field check withdraws the prompt and cannot authorize a late answer', async () => {
+    const card = await validCard();
+    try {
+      executor.sensitiveTargetState.mockRejectedValueOnce(new Error('Frame check unavailable'));
+      await endsWith(card, 'withdrawn');
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      const answered = card.rounds();
+      // A correct but late owner message must not resurrect the failed request.
+      card.answer('once');
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.rounds()).toBe(answered);
+    } finally {
+      // Also settle a deliberately broken implementation before fake clocks and
+      // extension globals disappear; a killed mutant must not leak real timers.
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('validity check: control moved to another tab ends the wait', async () => {
+    const card = await validCard();
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 8,
+      tabIds: [7, 8],
+      windowId: 1,
+      phase: 'ready',
+    });
+    // The control change itself may publish its own round; the card's note is one.
+    await endsWith(card, 'withdrawn', false);
+  });
+
+  it('validity check: the site switched to read-only ends the wait', async () => {
+    const card = await validCard();
+    await ask({
+      type: 'remote-site-access-grant',
+      origin: 'https://example.com',
+      mode: 'read-only',
+      durationMinutes: 15,
+    });
+    await endsWith(card, 'withdrawn', false);
+  });
+
+  it('validity check: the field was removed or hidden, also in a frame', async () => {
+    const card = await validCard();
+    executor.sensitiveTargetState.mockResolvedValue('gone');
+    await endsWith(card, 'page-changed');
+    expect(executor.sensitiveTargetState).toHaveBeenCalledWith(
+      expect.objectContaining({ tabId: 7, backendNodeId: 5 }),
+    );
+  });
+
+  it('validity check: a lost field session withdraws the pending request', async () => {
+    const card = await validCard();
+    executor.sensitiveTargetState.mockResolvedValue('lost');
+    try {
+      await endsWith(card, 'withdrawn');
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('validity check: the tab navigated away ends the wait', async () => {
+    const card = await validCard();
+    (chrome.tabs as any).get = vi.fn(async () => ({ id: 7, url: 'https://example.com/next' }));
+    await endsWith(card, 'page-changed');
+  });
+
+  it('validity check: a credential entry added in settings answers the card as site', async () => {
+    const card = await validCard();
+    expect(
+      (
+        await ask({
+          type: 'remote-site-credential-add',
+          origin: 'https://example.com',
+          durationMinutes: 60,
+        })
+      ).ok,
+    ).toBe(true);
+    await endsWith(card, 'allowed-site');
+  });
+
+  it('validity check: settings may grant a different site but cannot turn its cross-site card into a site answer', async () => {
+    const card = await validCard('https://login.other.test/frame');
+    try {
+      expect(
+        (
+          await ask({
+            type: 'remote-site-credential-add',
+            origin: 'https://login.other.test',
+            durationMinutes: 60,
+          })
+        ).ok,
+      ).toBe(true);
+      await endsWith(card, 'withdrawn');
+      // This separate explicit settings grant is retained; the in-page request
+      // itself was withdrawn, not answered as a same-site card.
+      expect(((await state()).siteAccess as any).credentials).toMatchObject([
+        { origin: 'https://login.other.test' },
+      ]);
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it.each(['https://news.example/', 'about:blank', 'chrome://newtab/', 'chrome://version/'])(
+    'a refusal with %s in front tells the Agent to open the task tab',
+    async (activeUrl) => {
+      const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+      const ws = await bootConnected();
+      (chrome as any).scripting = { executeScript };
+      const request = await selectPage(ws);
+      const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
+      executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+      // The owner is looking at another tab of the same window.
+      vi.mocked(
+        chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+      ).mockResolvedValue([{ id: 9, windowId: 1, url: activeUrl } as chrome.tabs.Tab]);
+      vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+        documentId: 'doc-9',
+        url: activeUrl,
+      } as any);
+      executor.execute.mockImplementationOnce(async () => {
+        const error = Object.assign(new Error('OTP fields are handled by the user'), {
+          code: 'SENSITIVE_INPUT',
+        });
+        Object.defineProperty(error, 'targetField', { value: true });
+        Object.defineProperty(error, 'confirm', {
+          value: {
+            target: {
+              tabId: 7,
+              pageUrl: tab.url,
+              frameUrl: tab.url,
+              backendNodeId: 5,
+              kind: 'otp',
+            },
+            label: 'Code',
+          },
+        });
+        throw error;
+      });
+      await respond(ws, request, {
+        kind: 'actions',
+        actions: [{ method: 'fill', params: { ref: 'e1', text: '123456' } }],
+      });
+      await flush();
+      await flush();
+      const results = (ws.last('agent-request') as any).execution.results as any[];
+      expect(results.filter((r) => r.method === 'owner-permission')).toMatchObject([
+        { permission: 'inline-confirm', status: 'tab-not-visible', origin: 'https://example.com' },
+      ]);
+      expect(executeScript).not.toHaveBeenCalled();
+      expect((await state()).siteAccessSuggestion).toBeUndefined();
+      const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+      expect(sensitiveAuth.hasPending(7)).toBe(false);
+    },
+  );
+
+  it('an answer on the card also ends the sidebar prompt, with one note', async () => {
+    const { answer, notes } = await cardRefusal();
+    expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    answer('once');
+    await flush();
+    await flush();
+    expect(notes()).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-once' }]);
+    // Nothing is left in the sidebar to contradict the answer.
+    expect((await state()).siteAccessSuggestion).toBeUndefined();
+  });
+
+  it('Stop drops an unused one-time grant, so a new task must ask again', async () => {
+    const { answer, sensitiveAuth, target } = await cardRefusal();
+    answer('once');
+    await flush();
+    await flush();
+    expect(sensitiveAuth.allowedOnce(target)).toBe(true);
+    await ask({ type: 'remote-stop' });
+    await flush();
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    expect(sensitiveAuth.allowedOnce({ ...target, kind: 'otp' })).toBe(false);
+  });
+
+  it('a new owner message ends the wait, removes the card and grants nothing', async () => {
+    const { ws, executeScript, sensitiveAuth, target, notes } = await cardRefusal();
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    expect(sensitiveAuth.hasPending(7)).toBe(true);
+    expect((await ask({ type: 'remote-chat-send', text: 'Use SMS instead' })).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(600);
+    await flush();
+    expect(sensitiveAuth.hasPending(7)).toBe(false);
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    // Capturing the new owner's page context is legitimate; confirmation UI
+    // must never be sent into the page as an executeScript argument.
+    expect(
+      executeScript.mock.calls.some(([call]: any[]) =>
+        call.args?.some((arg: any) => arg?.nonce || arg?.mode === 'credential'),
+      ),
+    ).toBe(false);
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBeGreaterThan(before);
+    expect(notes().filter((n) => n.permission === 'inline-confirm')).toEqual([]);
+  });
+
+  it('closing the native popup or sending gone leaves the request pending and grants nothing', async () => {
+    const card = await cardRefusal();
+    const before = card.ws.frames.filter((f) => f.type === 'agent-request').length;
+    card.answer('gone');
+    await flush();
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(card.ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
+  });
+
+  it('a sidebar answer settles a pending card with exactly one note', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      {
+        target: {
+          tabId: 7,
+          pageUrl: 'https://example.com/login',
+          frameUrl: 'https://example.com/login',
+          backendNodeId: 5,
+          kind: 'password',
+        },
+        label: 'Password',
+      },
+    );
+    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+    const suggestion = (await state()).siteAccessSuggestion as any;
+    expect(suggestion).toMatchObject({ sensitive: true });
+    const granted = await ask({
+      type: 'remote-site-credential-grant',
+      target: suggestion.target,
+      origin: suggestion.target.origin,
+      durationMinutes: 60,
+    });
+    expect(granted.ok).toBe(true);
+    await flush();
+    await flush();
+    // The round no longer waits two minutes; the card is removed.
+    const answered = ws.last('agent-request')! as any;
+    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before + 1);
+    const owner = (answered.execution.results as any[]).filter(
+      (r) => r.method === 'owner-permission',
+    );
+    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-site' }]);
+    expect(executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
+  });
 
   it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {
     // e.g. Tab while a third-party frame holds focus on its own password field.
@@ -4029,6 +4909,8 @@ describe('follow-up replies to an ended task (agent-task-append-v1)', () => {
     sideContexts.length = 0;
     (chrome.runtime as any).getContexts = vi.fn(async () => sideContexts);
     (chrome as any).action = {
+      ...chrome.action,
+      onClicked: { addListener: vi.fn() },
       setBadgeText: vi.fn(async () => {}),
       setBadgeBackgroundColor: vi.fn(async () => {}),
     };

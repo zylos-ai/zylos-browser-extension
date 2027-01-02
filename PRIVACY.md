@@ -78,11 +78,14 @@ Filling password, key and one-time-code (OTP) fields needs two separate
 switches (#54, #68). The first is the site rule: the field's own frame must be
 on a site where actions are allowed. The second is a credential-entry
 permission for one exact origin (scheme, host and port), with its own expiry:
-1 day, 7 days, 30 days or long-term (no expiry until you revoke it). Site rules
+60 minutes, 1 day, 7 days, 30 days or long-term (no expiry until you revoke it).
+The native confirmation popup defaults to 60 minutes; selecting a duration does
+not grant access without clicking Allow this site. Site rules
 of any kind, including domain and pattern rules, cannot grant password entry by
 themselves; only an exact-origin credential-entry permission can. Both switches
 are off by default and only the local extension UI can turn them on: the
-sidebar's request card, the sidebar's current-site bar, or the settings page.
+native confirmation popup, the sidebar's request card, the sidebar's
+current-site bar, or the settings page.
 The Agent, Relay and webpages cannot. The two switches are independent.
 Changing the site rule does not delete the credential-entry permission; it
 only decides whether the permission takes effect. Revoking a custom site rule
@@ -111,6 +114,36 @@ until you click Allow there. Refusals that only come from where keyboard focus
 happens to be (for example a key press while another frame holds focus) do not
 show a card. Allowing or refusing is reported to the Agent in its
 next result.
+
+The extension also shows a compact browser-managed confirmation popup below
+its toolbar icon (#79), over the current webpage. It displays the current
+page's origin, the target field's origin, and the kind of input (one-time code
+or password/key), never the sensitive value. It is an extension page in the
+browser's own popup UI, not an element injected into the website: page scripts
+and styles cannot edit or reposition its controls. Only messages from that
+trusted extension UI are accepted; normal webpage and extension-tab messages
+cannot authorize input.
+
+The answers are "Allow once", "Allow this site (60 minutes)" and "Deny".
+One-time permission stays only in worker memory, covers that field on that
+page in that tab, is consumed by one write, expires after 2 minutes, and is
+invalidated on denial, navigation, Stop or task end. It is never stored.
+Site permission is the same exact-origin credential-entry permission described
+above, with a 60-minute expiry and revocation in the sidebar or settings.
+A different target origin receives a warning and only "Allow once anyway" or
+"Deny"; it cannot save site permission from the popup.
+
+While a request is pending the task waits up to 2 minutes and Agent input to
+that tab is blocked. Closing the popup does not answer it: the toolbar can
+reopen the same request. Resizing the browser window is not itself a denial.
+The extension keeps checking the task, page, tab control, site access, owner
+messages and target field, including frames. It rechecks the target before
+accepting a decision. When the request becomes invalid it ends without a new
+permission. If the popup cannot open, the sidebar request remains the fallback.
+The Agent receives only the origin, kind and decision in the current round's
+result. The access history records popup decisions only through the existing
+`grant-credential`, `otp-fill` and `password-fill` entries.
+
 Besides `autocomplete="one-time-code"`, inputs whose name, id, label or
 placeholder clearly describe a verification code (or a numeric 4-8 character
 "code" field) are treated as OTP fields. Promo, postal, invite, card, PIN and
