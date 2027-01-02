@@ -198,6 +198,21 @@ describe('sensitive-auth state machine', () => {
     expect(m.allowedOnce(target({ kind: 'password' }))).toBe(false);
   });
 
+  test.each(['site', 'deny'] as const)(
+    'a sidebar %s answer for another origin cannot settle the pending request',
+    async (decision) => {
+      const { m } = machine();
+      const request = m.request({ sourceUrl: page, target: target() })!;
+      const outcome = m.wait(request.id);
+      expect(m.settleFromSidebar('https://another.example', decision)).toBe(false);
+      expect(m.pending(request.id)).toEqual(request);
+      expect(m.allowedOnce(target())).toBe(false);
+      expect(m.settleFromSidebar(request.targetOrigin, decision)).toBe(true);
+      await expect(outcome).resolves.toBe(decision);
+      expect(m.hasPending(7)).toBe(false);
+    },
+  );
+
   test('a request without a usable origin is not created (fail-closed)', () => {
     const { m } = machine();
     expect(m.request({ sourceUrl: page, target: target({ frameUrl: 'about:blank' }) })).toBeNull();
@@ -280,6 +295,47 @@ describe('page actions honor only a bound one-time confirmation', () => {
     // Target change invalidated the original grant too.
     expect(sensitiveAuth.allowedOnce(target())).toBe(false);
   });
+
+  test.each(['otp', 'password'] as const)(
+    'a failed %s write spends the one-time grant even if the value reached the field',
+    async (kind) => {
+      const bound = target({ kind });
+      let fieldValue = '';
+      let writeAttempts = 0;
+      const { actions } = setup((action, policy) => {
+        if (action === 'commit-input') {
+          if (!policy[kind])
+            return {
+              exceptionDetails: {
+                text:
+                  kind === 'otp'
+                    ? 'OTP fields are handled by the user'
+                    : 'Password fields are handled by the user',
+              },
+            };
+          return { result: { value: { [kind]: true } } };
+        }
+        if (action === 'write-sensitive') {
+          writeAttempts++;
+          // A transport error cannot tell us whether the field was changed.
+          fieldValue = fill.text;
+          throw new Error('Lost write acknowledgement');
+        }
+        return otpField(action, policy);
+      });
+      const request = sensitiveAuth.request({ sourceUrl: page, target: bound })!;
+      expect(sensitiveAuth.decide(request.id, request.nonce, 'once', 7).ok).toBe(true);
+      expect(sensitiveAuth.allowedOnce(bound)).toBe(true);
+
+      await expect(actions.commitInput(fill)).rejects.toThrow('Lost write acknowledgement');
+      expect(fieldValue).toBe(fill.text);
+      expect(writeAttempts).toBe(1);
+      expect(sensitiveAuth.allowedOnce(bound)).toBe(false);
+      // Retrying after an ambiguous write must need a fresh owner confirmation.
+      await expect(actions.commitInput(fill)).rejects.toMatchObject({ code: 'SENSITIVE_INPUT' });
+      expect(writeAttempts).toBe(1);
+    },
+  );
 
   test('a key press aimed at a sensitive field is refused without a confirmation', async () => {
     // Focus is where a sensitive field refuses a key press.

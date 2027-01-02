@@ -2291,17 +2291,17 @@ describe('decision transport background', () => {
     expect(JSON.stringify(answered.execution.results)).not.toContain('credential-entry');
   });
 
-  async function cardRefusal() {
+  async function cardRefusal(frameUrl = 'https://example.com/login') {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const target = {
       tabId: 7,
       pageUrl: 'https://example.com/login',
-      frameUrl: 'https://example.com/login',
+      frameUrl,
       backendNodeId: 5,
       kind: 'password' as const,
     };
     const ws = await refusedField(
-      undefined,
+      frameUrl === target.pageUrl ? undefined : frameUrl,
       async () => {
         (chrome as any).scripting = { executeScript };
       },
@@ -2324,11 +2324,227 @@ describe('decision transport background', () => {
     return { ws, executeScript, target, answer, sensitiveAuth, notes };
   }
 
+  it.each(['done', 'blocked'] as const)(
+    'normal %s completion discards an unused one-time permission',
+    async (kind) => {
+      const card = await cardRefusal();
+      card.answer('once');
+      await flush();
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      await respond(card.ws, card.ws.last('agent-request')!, { kind, text: 'Task ended' }, 2);
+      await flush();
+      expect((await state()).loopActive).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    },
+  );
+
+  it.each(['onCommitted', 'onHistoryStateUpdated'] as const)(
+    'a top-frame %s navigation discards an unused permission before another write',
+    async (event) => {
+      const addListener = vi.fn();
+      (chrome.webNavigation as any)[event] = { addListener };
+      const card = await cardRefusal();
+      card.answer('once');
+      await flush();
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      const navigate = addListener.mock.calls[0]![0];
+      navigate({ tabId: 7, frameId: 1 });
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+      navigate({ tabId: 7, frameId: 0 });
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    },
+  );
+
+  it.each(['https://unrelated.example/login', undefined])(
+    'a matching-token message with sender URL %s cannot decide a card from another origin',
+    async (url) => {
+      const card = await cardRefusal();
+      const spec = (card.executeScript.mock.calls[0]![0] as any).args[0];
+      const before = card.ws.frames.filter((f) => f.type === 'agent-request').length;
+      const bar = messageHandlers.find((h) => h !== internal)!;
+      try {
+        bar(
+          {
+            type: 'zylos-sensitive-auth-decision',
+            id: spec.id,
+            nonce: spec.nonce,
+            decision: 'site',
+          },
+          { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url },
+          () => {},
+        );
+        await flush();
+        await flush();
+        expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+        expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+        expect(((await state()).siteAccess as any).credentials).toEqual([]);
+        expect(card.ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before);
+      } finally {
+        card.sensitiveAuth.invalidateAll('test-cleanup');
+        await flush();
+        await flush();
+      }
+    },
+  );
+
+  it('a failed credential save declines the card without a permission or a dangling wait', async () => {
+    const card = await cardRefusal();
+    let refusedWrites = 0;
+    vi.mocked(chrome.storage.local.set).mockImplementation(async (obj) => {
+      const siteAccess = (obj as Record<string, any>).siteAccess;
+      if (siteAccess?.credentials?.some((entry: any) => entry.origin === 'https://example.com')) {
+        refusedWrites++;
+        throw new Error('Credential storage unavailable');
+      }
+      Object.assign(storage, obj);
+    });
+    try {
+      card.answer('site');
+      await flush();
+      await flush();
+      expect(refusedWrites).toBe(1);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.notes()).toMatchObject([{ permission: 'inline-confirm', status: 'declined' }]);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      expect((storage.siteAccess as any)?.credentials ?? []).toEqual([]);
+      expect((await state()).error).toBeTruthy();
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('an unanswered card expires with the sidebar fallback still available', async () => {
+    const card = await validCard();
+    try {
+      const { REQUEST_TIMEOUT_MS } = await import('../../utils/sensitive-auth');
+      // Exercise the background wait's actual expiry timer. The auth factory's
+      // clock-driven sweep is covered separately with its injectable clock;
+      // this case guards the unanswered round and usable sidebar fallback.
+      await idle(card.ws, REQUEST_TIMEOUT_MS + 100);
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.notes()).toMatchObject([{ permission: 'inline-confirm', status: 'unanswered' }]);
+      expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
+  it('an unavailable in-page card returns the existing sidebar request with no permission', async () => {
+    const executeScript = vi.fn(async (_: unknown) => [{ result: false }]);
+    const target = {
+      tabId: 7,
+      pageUrl: 'https://example.com/login',
+      frameUrl: 'https://example.com/login',
+      backendNodeId: 5,
+      kind: 'password' as const,
+    };
+    const ws = await refusedField(
+      undefined,
+      async () => {
+        (chrome as any).scripting = { executeScript };
+      },
+      true,
+      { target, label: 'Password' },
+    );
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    expect(sensitiveAuth.hasPending(7)).toBe(false);
+    expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+    expect((await state()).siteAccessSuggestion).toMatchObject({ sensitive: true });
+    expect((ws.last('agent-request') as any).execution.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          permission: 'credential-entry',
+          status: 'requested',
+          origin: 'https://example.com',
+        }),
+      ]),
+    );
+  });
+
+  it.each([
+    {
+      frameUrl: 'https://example.com/login',
+      mode: 'credential',
+      status: 'allowed-site',
+      granted: true,
+    },
+    {
+      frameUrl: 'https://login.other.test/frame',
+      mode: 'mismatch',
+      status: 'declined',
+      granted: false,
+    },
+  ])(
+    'a site answer from a $mode card yields $status and persists credentials only when allowed',
+    async ({ frameUrl, mode, status, granted }) => {
+      const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+      const target = {
+        tabId: 7,
+        pageUrl: 'https://example.com/login',
+        frameUrl,
+        backendNodeId: 5,
+        kind: 'password' as const,
+      };
+      const ws = await refusedField(
+        frameUrl,
+        async () => {
+          (chrome as any).scripting = { executeScript };
+        },
+        true,
+        { target, label: 'Password' },
+      );
+      const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+      expect(spec.mode).toBe(mode);
+      const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+      const { sitePasswordAllowed, siteOtpAllowed } = await import('../../utils/site-access');
+      const origin = new URL(frameUrl).origin;
+      expect(sitePasswordAllowed(frameUrl)).toBe(false);
+      const before = ws.frames.filter((f) => f.type === 'agent-request').length;
+      const bar = messageHandlers.find((h) => h !== internal)!;
+      // Correct nonce and actual top-frame sender: this reaches the mismatch
+      // guard, rather than being rejected earlier as a forged message.
+      bar(
+        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'site' },
+        { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: target.pageUrl },
+        () => {},
+      );
+      await flush();
+      await flush();
+      const results = (ws.last('agent-request') as any).execution.results as any[];
+      expect(ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before + 1);
+      expect(results.filter((r) => r.permission === 'inline-confirm')).toMatchObject([{ status }]);
+      expect(sensitiveAuth.hasPending(7)).toBe(false);
+      expect(sensitiveAuth.allowedOnce(target)).toBe(false);
+      // Assert the real side effect as well as the response: the state machine
+      // may reject "site" after a buggy handler has already saved a credential.
+      expect(sitePasswordAllowed(frameUrl)).toBe(granted);
+      expect(siteOtpAllowed(frameUrl)).toBe(granted);
+      const persisted = (storage.siteAccess as any)?.credentials ?? [];
+      const published = ((await state()).siteAccess as any).credentials;
+      if (granted) {
+        expect(persisted).toMatchObject([{ origin, expiresAt: Date.now() + 60 * 60_000 }]);
+        expect(published).toMatchObject([{ origin }]);
+      } else {
+        expect(persisted).toEqual([]);
+        expect(published).toEqual([]);
+        expect(sitePasswordAllowed(target.pageUrl)).toBe(false);
+      }
+    },
+  );
+
   // The 500 ms validity check (#79 R5): a valid request keeps waiting; any change
   // ends the wait at once, drops the card and leaves no permission.
-  async function validCard() {
+  async function validCard(frameUrl = 'https://example.com/login') {
     executor.controlLossRevision.mockReturnValue(0);
-    const card = await cardRefusal();
+    const card = await cardRefusal(frameUrl);
     executor.currentControl.mockReturnValue({
       sessionId: 's',
       tabId: 7,
@@ -2376,6 +2592,27 @@ describe('decision transport background', () => {
     await endsWith(card, 'withdrawn');
   });
 
+  it('validity check: a rejected field check withdraws the prompt and cannot authorize a late answer', async () => {
+    const card = await validCard();
+    try {
+      executor.sensitiveTargetState.mockRejectedValueOnce(new Error('Frame check unavailable'));
+      await endsWith(card, 'withdrawn');
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+      const answered = card.rounds();
+      // A correct but late owner message must not resurrect the failed request.
+      card.answer('once');
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(card.rounds()).toBe(answered);
+    } finally {
+      // Also settle a deliberately broken implementation before fake clocks and
+      // extension globals disappear; a killed mutant must not leak real timers.
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
   it('validity check: control moved to another tab ends the wait', async () => {
     const card = await validCard();
     executor.currentControl.mockReturnValue({
@@ -2409,6 +2646,18 @@ describe('decision transport background', () => {
     );
   });
 
+  it('validity check: a lost field session withdraws the pending request', async () => {
+    const card = await validCard();
+    executor.sensitiveTargetState.mockResolvedValue('lost');
+    try {
+      await endsWith(card, 'withdrawn');
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
+  });
+
   it('validity check: the tab navigated away ends the wait', async () => {
     const card = await validCard();
     (chrome.tabs as any).get = vi.fn(async () => ({ id: 7, url: 'https://example.com/next' }));
@@ -2427,6 +2676,31 @@ describe('decision transport background', () => {
       ).ok,
     ).toBe(true);
     await endsWith(card, 'allowed-site');
+  });
+
+  it('validity check: settings may grant a different site but cannot turn its cross-site card into a site answer', async () => {
+    const card = await validCard('https://login.other.test/frame');
+    try {
+      expect(
+        (
+          await ask({
+            type: 'remote-site-credential-add',
+            origin: 'https://login.other.test',
+            durationMinutes: 60,
+          })
+        ).ok,
+      ).toBe(true);
+      await endsWith(card, 'withdrawn');
+      // This separate explicit settings grant is retained; the in-page request
+      // itself was withdrawn, not answered as a same-site card.
+      expect(((await state()).siteAccess as any).credentials).toMatchObject([
+        { origin: 'https://login.other.test' },
+      ]);
+    } finally {
+      card.sensitiveAuth.invalidateAll('test-cleanup');
+      await flush();
+      await flush();
+    }
   });
 
   it.each(['https://news.example/', 'about:blank', 'chrome://newtab/', 'chrome://version/'])(

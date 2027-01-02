@@ -2362,7 +2362,14 @@ test('sensitiveTargetState reads whether the refused field is still shown, read-
     assert.equal(await sensitiveTargetState(target), 'gone');
     // Another tab, or a frame session that is not this tab's: not present.
     assert.equal(await sensitiveTargetState({ ...target, tabId: s.tab.id + 1 }), 'lost');
+    // The node seam would otherwise report a live field. A missing frame must
+    // be refused before querying an untracked CDP session, independently of
+    // whether a prior test happened to make the node unresolvable.
+    shown = true;
+    resolvable = true;
+    const beforeUnknownFrame = sent.length;
     assert.equal(await sensitiveTargetState({ ...target, sessionId: 'unknown-frame' }), 'gone');
+    assert.equal(sent.length, beforeUnknownFrame);
     assert.ok(!sent.some((m) => m.startsWith('Input.')));
   } finally {
     chrome.debugger.sendCommand = original;
