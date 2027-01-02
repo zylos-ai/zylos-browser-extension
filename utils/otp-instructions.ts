@@ -98,7 +98,7 @@ export function inlineConfirmNote(
             : status === 'allowed-once'
               ? `The owner allowed ${what} on ${origin} once. Retry exactly that field once now, only with a value the owner gave you for this task; never guess. Any other element, page change or delay needs a new confirmation.`
               : status === 'allowed-site'
-                ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
+                ? `The owner allowed password, key and code entry on ${origin}. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
                 : `The owner declined the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
   return { method: 'owner-permission', permission: 'inline-confirm', status, origin, note };
 }

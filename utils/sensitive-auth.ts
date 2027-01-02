@@ -174,7 +174,7 @@ export function createSensitiveAuth(
 
     /**
      * Apply the owner's choice from the trusted confirmation UI. `site` is accepted for OTP/password
-     * only; the caller then creates the revocable, expiring site credential rule.
+     * only; the caller then creates the revocable site credential rule.
      */
     decide(id: string, nonce: string, decision: AuthDecision, tabId: number): DecideResult {
       sweep();
