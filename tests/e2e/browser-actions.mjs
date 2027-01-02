@@ -589,7 +589,7 @@ try {
     [
       // E2E_LANG=zh-CN renders the panel in Chinese for screenshots.
       ...(process.env.E2E_LANG ? [`--lang=${process.env.E2E_LANG}`] : []),
-      '--headless=new',
+      ...(process.env.E2E_HEADED === '1' ? [] : ['--headless=new']),
       '--use-mock-keychain',
       '--no-first-run',
       '--no-default-browser-check',
@@ -680,8 +680,8 @@ try {
   );
   assert.equal(
     behavior.result.value.openPanelOnActionClick,
-    true,
-    'toolbar action opens the sidebar',
+    false,
+    'the toolbar action reserves native popup handling; ordinary clicks open the sidebar explicitly',
   );
   const manifest = JSON.parse(await fs.readFile(path.join(extension, 'manifest.json'), 'utf8'));
   assert.equal(manifest.action.default_popup, undefined);
@@ -730,6 +730,66 @@ try {
   }`);
   const panelState = async () =>
     (await previewPanel("chrome.runtime.sendMessage({type:'remote-state'})")).value;
+  // Attach to the real browser action popup, never a test-created extension tab.
+  const nativeConfirmation = async () => {
+    const target = await eventually(
+      async () =>
+        (await cdp('Target.getTargets')).targetInfos.find(
+          (entry) => entry.url === `chrome-extension://${extensionId}/confirmation.html`,
+        ),
+      8000,
+    );
+    const { sessionId: popupSession } = await cdp('Target.attachToTarget', {
+      targetId: target.targetId,
+      flatten: true,
+    });
+    const evaluate = async (expression) => {
+      const result = await cdp(
+        'Runtime.evaluate',
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        popupSession,
+      );
+      if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+      return result.result.value;
+    };
+    await eventually(
+      () => evaluate("!!document.querySelector('button.deny:not(:disabled)')"),
+      8000,
+    );
+    const click = async (selector) => {
+      const point = await evaluate(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        if (!button || button.disabled) return null;
+        const box = button.getBoundingClientRect();
+        return {x: box.x + box.width / 2, y: box.y + box.height / 2};
+      })()`);
+      assert.ok(point, `Native popup button is unavailable: ${selector}`);
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
+        await cdp(
+          'Input.dispatchMouseEvent',
+          {
+            type,
+            ...point,
+            button: type === 'mouseMoved' ? 'none' : 'left',
+            clickCount: 1,
+          },
+          popupSession,
+        );
+      if (selector === 'button.icon-button')
+        await eventually(
+          async () =>
+            !(await cdp('Target.getTargets')).targetInfos.some(
+              (entry) => entry.targetId === target.targetId,
+            ),
+          8000,
+        );
+    };
+    return { evaluate, click };
+  };
   await eventually(async () => (await panelState()).connected);
   const askLoop = async (text, tab) => {
     const reply = await previewPanel(
@@ -3101,22 +3161,24 @@ try {
     await action('open', { url: url + 'far-frame' });
     const field = (await action('find', { selector: 'input[type=password]' })).observation.page
       .matches[0];
-    // The refusal shows an in-page card and the round waits for the owner;
-    // answer "Don't allow" in the sidebar instead of sitting out the timeout.
+    // Explicitly deny in the browser-owned popup. A cross-site request cannot be
+    // settled by granting/dismissing a different site's sidebar permission.
     const fillDecision = decision(request, {
       kind: 'actions',
       actions: [{ method: 'fill', params: { ref: field.ref, text: 'must not type' } }],
     });
-    await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
-    const asked = (await panelState()).siteAccessSuggestion;
-    await previewPanel(
-      `chrome.runtime.sendMessage(${JSON.stringify({ type: 'remote-site-credential-dismiss', target: asked.target })})`,
+    const popup = await nativeConfirmation();
+    const confirmation = await popup.evaluate(
+      "chrome.runtime.sendMessage({type:'sensitive-confirm-read'})",
     );
+    assert.equal(confirmation.ok, true);
+    assert.equal(confirmation.value.spec.mode, 'mismatch');
+    await popup.click('button.deny');
     const deniedAt = Date.now();
     await fillDecision;
     request = await nextRound(request);
     console.log(
-      'Sensitive refusal answered in the sidebar; round back in',
+      'Sensitive refusal denied in the native popup; round back in',
       Date.now() - deniedAt,
       'ms',
     );
@@ -3127,6 +3189,7 @@ try {
       ['declined'],
     );
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    await popup.click('button.icon-button');
     const frameData = (await action('frames')).observation.page;
     const frames = Array.isArray(frameData) ? frameData : frameData.frames;
     const frame = frames.find((frame) => frame.url.includes('/frame'));
@@ -3171,7 +3234,7 @@ try {
     await shot('e2e68-default');
     const ref = async () =>
       (await action('find', { selector: 'input[type=password]' })).observation.page.matches[0].ref;
-    // #79: the refused fill now shows an in-page card and the round waits for the
+    // The refused fill opens native confirmation and the round waits for the
     // owner's answer, so the sidebar prompt is answered while the round is open.
     // Resolve the ref first: find() uses up `request` and moves to the next one.
     const fieldRef = await ref();
@@ -3182,6 +3245,7 @@ try {
       actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-secret-68' } }],
     });
     await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
+    const popup = await nativeConfirmation();
     const suggestion = (await panelState()).siteAccessSuggestion;
     assert.equal(suggestion?.sensitive, true, JSON.stringify(suggestion));
     assert.equal(suggestion?.credentialOrigin, undefined, JSON.stringify(suggestion));
@@ -3199,12 +3263,13 @@ try {
       async () => ((await panelState()).siteAccess?.credentials ?? []).length > 0,
       8000,
     );
-    // The sidebar answer settles the in-page card: the round returns at once with
+    // The sidebar answer settles native confirmation: the round returns at once with
     // the refusal and exactly one owner note.
     const answeredAt = Date.now();
     await fillDecision;
     request = await nextRound(request);
     console.log('E2E68 round returned after the sidebar answer in', Date.now() - answeredAt, 'ms');
+    await popup.click('button.icon-button');
     const denied = request.request.execution;
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
     const notes = denied.results.filter((result) => result.method === 'owner-permission');
@@ -3360,276 +3425,165 @@ try {
     }
   });
 
-  await check('in-page card: restricted foreground tabs report not visible (#79)', async () => {
-    let request = await askLoop(
-      'Loop: explain a password refusal while a browser page is in front',
-    );
-    const action = async (method, params = {}) => {
-      await decision(request, { kind: 'actions', actions: [{ method, params }] });
-      request = await nextRound(request);
-      return request.request.execution;
-    };
-    await action('open', { url: url + 'card-page' });
-    const taskTab = (await panelState()).task.tabId;
-    const { targetInfos } = await cdp('Target.getTargets');
-    const taskTarget = targetInfos.find(
-      (target) => target.type === 'page' && target.url.includes('card-page'),
-    );
-    const { sessionId: taskPage } = await cdp('Target.attachToTarget', {
-      targetId: taskTarget.targetId,
-      flatten: true,
-    });
-    for (const foregroundUrl of ['about:blank', 'chrome://newtab/', 'chrome://version/']) {
-      const fieldRef = (await action('find', { selector: '#field' })).observation.page.matches[0]
-        .ref;
-      const foreground = await previewPanel(
-        `chrome.tabs.create({url:${JSON.stringify(foregroundUrl)},active:true})`,
+  await check(
+    'native confirmation: restricted foreground tabs report not visible (#79)',
+    async () => {
+      let request = await askLoop(
+        'Loop: explain a password refusal while a browser page is in front',
       );
-      try {
-        await eventually(async () =>
-          previewPanel(
-            `chrome.tabs.query({active:true,currentWindow:true}).then(tabs=>tabs[0]?.id===${foreground.id}&&!tabs[0]?.pendingUrl)`,
-          ),
+      const action = async (method, params = {}) => {
+        await decision(request, { kind: 'actions', actions: [{ method, params }] });
+        request = await nextRound(request);
+        return request.request.execution;
+      };
+      await action('open', { url: url + 'card-page' });
+      const taskTab = (await panelState()).task.tabId;
+      const { targetInfos } = await cdp('Target.getTargets');
+      const taskTarget = targetInfos.find(
+        (target) => target.type === 'page' && target.url.includes('card-page'),
+      );
+      const { sessionId: taskPage } = await cdp('Target.attachToTarget', {
+        targetId: taskTarget.targetId,
+        flatten: true,
+      });
+      for (const foregroundUrl of ['about:blank', 'chrome://newtab/', 'chrome://version/']) {
+        const fieldRef = (await action('find', { selector: '#field' })).observation.page.matches[0]
+          .ref;
+        const foreground = await previewPanel(
+          `chrome.tabs.create({url:${JSON.stringify(foregroundUrl)},active:true})`,
         );
-        const execution = await action('fill', {
-          ref: fieldRef,
-          text: 'must-not-fill',
-        });
-        const notes = execution.results.filter((result) => result.method === 'owner-permission');
-        assert.deepEqual(
-          notes.map((note) => note.status),
-          ['tab-not-visible'],
-        );
-        const fieldState = await cdp(
-          'Runtime.evaluate',
-          {
-            expression:
-              "({value:document.querySelector('#field').value,card:!!document.querySelector('[popover]')})",
-            returnByValue: true,
-          },
-          taskPage,
-        );
-        assert.deepEqual(fieldState.result.value, { value: '', card: false });
-        assert.equal((await panelState()).siteAccessSuggestion, undefined);
-        console.log('E2E79 restricted foreground:', foregroundUrl, JSON.stringify(notes));
-      } finally {
-        await previewPanel(`chrome.tabs.remove(${foreground.id})`);
-        await previewPanel(`chrome.tabs.update(${taskTab},{active:true})`);
+        try {
+          await eventually(async () =>
+            previewPanel(
+              `chrome.tabs.query({active:true,currentWindow:true}).then(tabs=>tabs[0]?.id===${foreground.id}&&!tabs[0]?.pendingUrl)`,
+            ),
+          );
+          const execution = await action('fill', {
+            ref: fieldRef,
+            text: 'must-not-fill',
+          });
+          const notes = execution.results.filter((result) => result.method === 'owner-permission');
+          assert.deepEqual(
+            notes.map((note) => note.status),
+            ['tab-not-visible'],
+          );
+          const fieldState = await cdp(
+            'Runtime.evaluate',
+            {
+              expression:
+                "({value:document.querySelector('#field').value,card:!!document.querySelector('[popover]')})",
+              returnByValue: true,
+            },
+            taskPage,
+          );
+          assert.deepEqual(fieldState.result.value, { value: '', card: false });
+          assert.equal((await panelState()).siteAccessSuggestion, undefined);
+          console.log('E2E79 restricted foreground:', foregroundUrl, JSON.stringify(notes));
+        } finally {
+          await previewPanel(`chrome.tabs.remove(${foreground.id})`);
+          await previewPanel(`chrome.tabs.update(${taskTab},{active:true})`);
+        }
       }
-    }
-    await finishLoop(request, 'Restricted foreground checks done');
-  });
+      await finishLoop(request, 'Restricted foreground checks done');
+    },
+  );
 
-  await check('in-page card: fixed corner, real click rules, once and deny (#79)', async () => {
-    let request = await askLoop('Loop: fill a password after the in-page card');
+  await check('native confirmation: once, dismiss, reopen and deny (#79)', async () => {
+    let request = await askLoop('Loop: fill a password after native confirmation');
     const action = async (method, params = {}) => {
       await decision(request, { kind: 'actions', actions: [{ method, params }] });
       request = await nextRound(request);
       return request.request.execution;
     };
     const opened = await action('open', { url: url + 'card-page' });
-    const { targetInfos } = await cdp('Target.getTargets');
     const taskTabId = opened.observation.target.id;
-    const debuggerTargets = await workerEval('chrome.debugger.getTargets()');
-    const taskTarget = debuggerTargets.find((t) => t.tabId === taskTabId);
+    const targets = await workerEval('chrome.debugger.getTargets()');
+    const taskTarget = targets.find((entry) => entry.tabId === taskTabId);
     assert.ok(taskTarget, 'the controller must select this task, not an older test tab');
-    const pageTarget = targetInfos.find((t) => t.targetId === taskTarget.id);
     const { sessionId: page } = await cdp('Target.attachToTarget', {
-      targetId: pageTarget.targetId,
+      targetId: taskTarget.id,
       flatten: true,
     });
     const pageEval = async (expression) =>
       (await cdp('Runtime.evaluate', { expression, returnByValue: true }, page)).result.value;
-    // Card buttons live in a closed shadow root: reach them through a piercing DOM read.
-    const cardButtons = async () => {
-      const { root } = await cdp('DOM.getDocument', { depth: -1, pierce: true }, page);
-      const found = {};
-      const walk = (node) => {
-        if (node.nodeName === 'BUTTON') {
-          const text = (node.children || []).map((c) => c.nodeValue || '').join('');
-          found[text] = node.nodeId;
-        }
-        for (const child of [...(node.children || []), ...(node.shadowRoots || [])]) walk(child);
-      };
-      walk(root);
-      const boxes = {};
-      for (const [text, nodeId] of Object.entries(found)) {
-        const { model } = await cdp('DOM.getBoxModel', { nodeId }, page);
-        const [x1, y1, , , x3, y3] = model.border;
-        boxes[text] = { x: (x1 + x3) / 2, y: (y1 + y3) / 2 };
-      }
-      return boxes;
-    };
-    const realClick = async ({ x, y }) => {
-      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
-        await cdp(
-          'Input.dispatchMouseEvent',
-          { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: 1 },
-          page,
-        );
-    };
-    const cardShown = () => pageEval("!!document.querySelector('[popover]')");
     const ref = async () =>
       (await action('find', { selector: '#field' })).observation.page.matches[0].ref;
-
-    // 1. Just this once.
     let fieldRef = await ref();
     let fill = decision(request, {
       kind: 'actions',
       actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-secret-79' } }],
     });
-    await eventually(cardShown, 8000);
-    const first = await cardButtons();
-    const once = first['Just this once'] ?? first['仅这一次'];
-    assert.ok(once, JSON.stringify(first));
-    const { w, h } = await pageEval('({ w: innerWidth, h: innerHeight })');
-    // Fixed in the bottom-right corner, not next to the field at the top left.
-    assert.ok(once.x > w / 2 && once.y > h / 2, JSON.stringify({ once, w, h }));
-    // An early real click (before the card is armed) decides nothing.
-    await realClick(once);
-    await new Promise((r) => setTimeout(r, 300));
-    assert.equal(await cardShown(), true, 'an early click must not answer the card');
-    // The page moves the field under the pointer and fires scroll/resize: the card stays put.
-    await pageEval(`moveFieldUnder(${Math.round(once.x)}, ${Math.round(once.y)})`);
-    await new Promise((r) => setTimeout(r, 300));
-    const moved = await cardButtons();
-    assert.deepEqual(moved['Just this once'] ?? moved['仅这一次'], once, 'card must not move');
-    console.log('E2E79 card fixed at', JSON.stringify(once), 'after the field moved');
-    await pageEval("document.querySelector('#field').style.cssText=''");
-    // Armed now (early click and resize restarted the wait): a real click is accepted.
-    await new Promise((r) => setTimeout(r, 1200));
-    await realClick(once);
+    let popup = await nativeConfirmation();
+    assert.equal(await pageEval("!!document.querySelector('[popover]')"), false);
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    await popup.click('button.primary');
     await fill;
     request = await nextRound(request);
-    let notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
-    console.log('E2E79 once notes:', JSON.stringify(notes.map((n) => n.status)));
     assert.deepEqual(
-      notes.map((n) => n.status),
+      request.request.execution.results
+        .filter((r) => r.method === 'owner-permission')
+        .map((note) => note.status),
       ['allowed-once'],
     );
+    await popup.click('button.icon-button');
     assert.equal(await pageEval("document.querySelector('#play').dataset.clicks"), '0');
     const filled = await action('fill', { ref: await ref(), text: 'e2e-secret-79' });
     assert.equal(filled.failed, false, JSON.stringify(filled.results));
     assert.equal(await pageEval("document.querySelector('#field').value"), 'e2e-secret-79');
-    console.log('E2E79 just this once: filled');
 
-    // 2. Don't allow: the one-time grant was spent, so the card asks again.
+    // The grant was consumed. Closing the next popup is not an owner answer,
+    // and the waiting toolbar action must reopen this same pending request.
     await pageEval("document.querySelector('#field').value=''");
     fieldRef = await ref();
     fill = decision(request, {
       kind: 'actions',
       actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill' } }],
     });
-    await eventually(cardShown, 8000);
-    const second = await cardButtons();
-    // A press that started before the card armed and is released after it does
-    // not count: the press must come after the arm delay too.
-    const early = second['Just this once'] ?? second['仅这一次'];
-    await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...early, button: 'none' }, page);
-    await cdp(
-      'Input.dispatchMouseEvent',
-      { type: 'mousePressed', ...early, button: 'left', clickCount: 1 },
-      page,
+    popup = await nativeConfirmation();
+    const pending = await popup.evaluate(
+      "chrome.runtime.sendMessage({type:'sensitive-confirm-read'})",
     );
-    await new Promise((r) => setTimeout(r, 1200));
-    await cdp(
-      'Input.dispatchMouseEvent',
-      { type: 'mouseReleased', ...early, button: 'left', clickCount: 1 },
-      page,
-    );
-    await new Promise((r) => setTimeout(r, 300));
-    assert.equal(await cardShown(), true, 'a press from before arming must not answer the card');
-    const detailsButton = Object.entries(second).find(([label]) => /Details|详情/.test(label));
-    assert.ok(detailsButton);
-    await realClick(detailsButton[1]);
-    await sleep(900);
-    assert.equal(await cardShown(), true, 'an owner details toggle must not cancel the card');
-    const expanded = await cardButtons();
-    await realClick(expanded["Don't allow"] ?? expanded['不允许']);
-    await fill;
-    request = await nextRound(request);
-    notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
-    console.log('E2E79 deny notes:', JSON.stringify(notes.map((n) => n.status)));
-    assert.deepEqual(
-      notes.map((n) => n.status),
-      ['declined'],
-    );
-    assert.equal(await pageEval("document.querySelector('#field').value"), '');
-    console.log("E2E79 don't allow: not filled");
-
-    // R6: inherited direction/writing-mode must never swap the allow and deny
-    // locations, including a direction the page set before the card appeared.
-    await pageEval(
-      "document.documentElement.dir='rtl'; document.body.style.writingMode='vertical-rl'",
-    );
-    fieldRef = await ref();
-    fill = decision(request, {
-      kind: 'actions',
-      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill-rtl' } }],
-    });
-    await eventually(cardShown, 8000);
-    const rtl = await cardButtons();
-    const denyPosition = rtl["Don't allow"] ?? rtl['不允许'];
-    await pageEval(
-      "document.documentElement.dir='ltr'; document.body.style.writingMode='horizontal-tb'",
-    );
-    await sleep(900);
-    if (await cardShown()) {
-      assert.deepEqual(await cardButtons(), rtl, 'a surviving card must not move any button');
-      await realClick(denyPosition);
-    }
-    await fill;
-    request = await nextRound(request);
-    notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
-    assert.deepEqual(
-      notes.map((n) => n.status),
-      ['declined'],
-    );
-    assert.equal(await pageEval("document.querySelector('#field').value"), '');
-    console.log(
-      'E2E79 RTL/writing-mode: no swapped authorization, declined or cancelled on layout change',
-    );
-
-    // A page can change zoom after the card armed, then leave it stable under
-    // another control. Never re-arm that moved card, even after a long wait.
-    for (const ancestor of ['document.documentElement', 'document.body']) {
-      for (const zoom of ['0.5', '2']) {
-        fieldRef = await ref();
-        fill = decision(request, {
-          kind: 'actions',
-          actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill-zoom' } }],
-        });
-        await eventually(cardShown, 8000);
-        await sleep(900);
-        const beforeZoom = await cardButtons();
-        await pageEval(`${ancestor}.style.zoom=${JSON.stringify(zoom)}`);
-        // A real click at the old allow position must never authorize anything.
-        await realClick(beforeZoom['Just this once'] ?? beforeZoom['仅这一次']);
-        await fill;
-        request = await nextRound(request);
-        notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
-        assert.deepEqual(
-          notes.map((n) => n.status),
-          ['declined'],
-        );
-        assert.equal(await cardShown(), false);
-        assert.equal(await pageEval("document.querySelector('#field').value"), '');
-        await pageEval(`${ancestor}.style.zoom='1'`);
-        console.log('E2E79 ancestor zoom rejected:', ancestor, zoom, 'no grant, field empty');
-      }
-    }
-    // Pre-existing CSS zoom cannot become a trusted baseline either. The normal
-    // sidebar fallback remains available and no in-page grant is produced.
-    await pageEval("document.body.style.zoom='2'");
-    const zoomed = await action('fill', { ref: await ref(), text: 'must-not-fill-existing-zoom' });
-    assert.ok(zoomed.results.some((r) => r.error?.code === 'SENSITIVE_INPUT'));
-    assert.ok(!zoomed.results.some((r) => /^allowed-/.test(r.status || '')));
-    assert.equal(await cardShown(), false);
-    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    assert.equal(pending.ok, true);
+    const requestId = pending.value.spec.id;
+    await popup.click('button.icon-button');
+    await sleep(250);
     assert.equal((await panelState()).siteAccessSuggestion?.sensitive, true);
-    await pageEval("document.body.style.zoom='1'");
-    console.log('E2E79 pre-existing CSS zoom: refused, no card/grant, sidebar fallback');
-    await finishLoop(request, 'Card checks done');
+    assert.equal(
+      chatMessages.some(
+        (entry) =>
+          entry.chatId === request.chatId && entry.request?.round === request.request.round + 1,
+      ),
+      false,
+      'dismissal must not settle the round',
+    );
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    await workerEval(
+      `chrome.tabs.get(${taskTabId}).then(tab => chrome.action.openPopup({windowId:tab.windowId}))`,
+    );
+    popup = await nativeConfirmation();
+    const reopened = await popup.evaluate(
+      "chrome.runtime.sendMessage({type:'sensitive-confirm-read'})",
+    );
+    assert.equal(reopened.value.spec.id, requestId, 'reopening retains the pending request');
+    // Hostile page layout cannot affect the separate browser UI.
+    await pageEval(
+      "document.documentElement.dir='rtl'; document.body.style.cssText='writing-mode:vertical-rl;zoom:2'",
+    );
+    await popup.click('button.deny');
+    await fill;
+    request = await nextRound(request);
+    assert.deepEqual(
+      request.request.execution.results
+        .filter((r) => r.method === 'owner-permission')
+        .map((note) => note.status),
+      ['declined'],
+    );
+    await popup.click('button.icon-button');
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    assert.equal(await pageEval("!!document.querySelector('[popover]')"), false);
+    assert.equal((await panelState()).siteAccessSuggestion, undefined);
+    await pageEval("document.documentElement.dir='ltr'; document.body.style.cssText=''");
+    await finishLoop(request, 'Native confirmation checks done');
   });
   await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {
     let request = await askLoop('Loop: fill a password in an embedded login frame');
@@ -3649,8 +3603,33 @@ try {
         await action('find', { selector: '#frame-password', frameId: frame.frameId || frame.id })
       ).observation.page.matches[0].ref;
     };
-    const denied = await action('fill', { ref: await frameRef(), text: 'e2e-frame-68' });
+    let fieldRef = await frameRef();
+    let fillDecision = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-frame-68' } }],
+    });
+    let popup = await nativeConfirmation();
+    await popup.click('button.deny');
+    await fillDecision;
+    request = await nextRound(request);
+    const denied = request.request.execution;
+    assert.deepEqual(
+      denied.results
+        .filter((result) => result.method === 'owner-permission')
+        .map((note) => note.status),
+      ['declined'],
+    );
+    await popup.click('button.icon-button');
     assert.ok(denied.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'));
+    // A denial ends that confirmation. A fresh refusal keeps its round open
+    // while the existing sidebar explicitly grants the embedded site's access.
+    fieldRef = await frameRef();
+    fillDecision = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'e2e-frame-68' } }],
+    });
+    popup = await nativeConfirmation();
+    await eventually(async () => (await panelState()).siteAccessSuggestion?.sensitive, 8000);
     const suggestion = (await panelState()).siteAccessSuggestion;
     console.log('E2E68 frame suggestion origin:', suggestion?.credentialOrigin);
     assert.equal(suggestion?.credentialOrigin, frameOrigin, JSON.stringify(suggestion));
@@ -3677,6 +3656,12 @@ try {
         ),
       8000,
     );
+    await fillDecision;
+    request = await nextRound(request);
+    assert.ok(
+      request.request.execution.results.some((result) => result.error?.code === 'SENSITIVE_INPUT'),
+    );
+    await popup.click('button.icon-button');
     assert.equal((await panelState()).loopActive, true, 'the grant must not end the task');
     const filled = await action('fill', { ref: await frameRef(), text: 'e2e-frame-68' });
     assert.equal(filled.failed, false, JSON.stringify(filled.results));

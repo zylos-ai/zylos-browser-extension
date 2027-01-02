@@ -3,9 +3,9 @@
 export const DEFAULT_SENSITIVE_INPUT_RULE = 'Passwords/OTP require user input; return blocked.';
 
 const MAX_LISTED_SITES = 20;
-// the in-page card's answer arrives in the same round's results.
+// the extension popup's answer arrives in the same round's results.
 const INLINE_CONFIRM_RULE =
-  'On SENSITIVE_INPUT the extension may ask the owner in a confirmation card on the page and return their answer with the results: retry the refused action once only if an owner-permission note there allows it; otherwise return blocked. If a note says the page changed first, take a fresh observation instead.';
+  'On SENSITIVE_INPUT the extension may ask the owner in the extension confirmation popup and return their answer with the results: retry the refused action once only if an owner-permission note there allows it; otherwise return blocked. If a note says the page changed first, take a fresh observation instead.';
 
 const listSites = (sites: readonly string[]) =>
   sites.slice(0, MAX_LISTED_SITES).join(', ') +
@@ -70,7 +70,7 @@ export function credentialNote(
 }
 
 /**
- * The owner's answer in the in-page confirmation card (#79), delivered like
+ * The owner's answer in the browser-managed confirmation popup, delivered like
  * `credentialNote`. Never carries a value; only origin, kind and decision.
  */
 export function inlineConfirmNote(
@@ -88,17 +88,17 @@ export function inlineConfirmNote(
   const what = kind === 'otp' ? 'this one-time code field' : 'this password/key field';
   const note =
     status === 'tab-not-visible'
-      ? `${what[0]!.toUpperCase()}${what.slice(1)} on ${origin} is in a tab the owner is not looking at, so no confirmation card could be shown. Ask the owner to open that tab, then retry the field once; return blocked if you cannot continue without it.`
+      ? `${what[0]!.toUpperCase()}${what.slice(1)} on ${origin} is in a tab the owner is not looking at, so no confirmation popup could be shown. Ask the owner to open that tab, then retry the field once; return blocked if you cannot continue without it.`
       : status === 'withdrawn'
         ? `Control of the page or site access for ${origin} changed while the owner was being asked about ${what}. Nothing was allowed. Do not retry it; return blocked unless a new observation shows the step is no longer needed.`
         : status === 'page-changed'
-          ? `The page changed, or ${what} on ${origin} or its confirmation card left the page, before the owner answered (the owner may have completed the step themselves). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
+          ? `The page changed or ${what} on ${origin} disappeared before the owner answered (the owner may have completed the step themselves). Take a fresh observation and continue if it is no longer needed; never retry the refused action without a new confirmation.`
           : status === 'unanswered'
             ? `The owner did not answer the confirmation for ${what} on ${origin} in time. Do not retry it; return blocked.`
             : status === 'allowed-once'
               ? `The owner allowed ${what} on ${origin} once. Retry exactly that field once now, only with a value the owner gave you for this task; never guess. Any other element, page change or delay needs a new confirmation.`
               : status === 'allowed-site'
                 ? `The owner allowed password, key and code entry on ${origin} for a limited time. Retry the refused field once, only with a value the owner gave you for this task; never guess.`
-                : `The owner declined, or the page removed or tampered with the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
+                : `The owner declined the confirmation for ${what} on ${origin}. Do not retry it; ask the owner to do it themselves and return blocked if you cannot continue without it.`;
   return { method: 'owner-permission', permission: 'inline-confirm', status, origin, note };
 }

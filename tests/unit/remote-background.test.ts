@@ -152,7 +152,9 @@ beforeEach(() => {
   vi.stubGlobal('chrome', {
     runtime: {
       getManifest: () => ({ version: '0.17.0' }),
+      getContexts: vi.fn(async () => []),
       id: 'x'.repeat(32),
+      getURL: (path: string) => `chrome-extension://${'x'.repeat(32)}/${path}`,
       onConnect: { addListener: vi.fn() },
       sendMessage: vi.fn(async (m: unknown) => {
         broadcasts.push(m);
@@ -179,20 +181,35 @@ beforeEach(() => {
       },
     },
     alarms: { create: vi.fn(), onAlarm: { addListener: vi.fn() } },
-    sidePanel: { setPanelBehavior: vi.fn(async () => {}) },
+    action: {
+      setPopup: vi.fn(async () => {}),
+      setBadgeText: vi.fn(async () => {}),
+      setBadgeBackgroundColor: vi.fn(async () => {}),
+      openPopup: vi.fn(async () => {}),
+      onClicked: { addListener: vi.fn() },
+    },
+    sidePanel: { setPanelBehavior: vi.fn(async () => {}), open: vi.fn(async () => {}) },
     windows: { getLastFocused: vi.fn(async () => ({ id: 1, incognito: false })) },
     debugger: { onEvent: { addListener: vi.fn() }, sendCommand: vi.fn(async () => {}) },
     webNavigation: { getFrame: vi.fn() },
     tabs: {
       query: vi.fn(async () => [{ id: 3, windowId: 1 }]),
+      get: vi.fn(async (tabId: number) => ({
+        id: tabId,
+        windowId: 1,
+        url: 'https://example.com/login',
+      })),
       onRemoved: { addListener: vi.fn() },
     },
   });
 });
 afterEach(async () => {
-  // Card state is module-wide: never let one test's card or grant leak into the next.
+  // Confirmation state is module-wide: never leak a pending request or grant.
   (chrome as any).scripting ??= { executeScript: async () => [] };
   (await import('../../utils/sensitive-auth')).sensitiveAuth.invalidateAll('test-reset');
+  // Drain queued browser UI cleanup before replacing the extension globals.
+  await (await import('../../utils/sensitive-popup')).hideSensitivePopup(7);
+  await flush();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -276,6 +293,17 @@ const respond = async (
 };
 
 describe('decision transport background', () => {
+  it('an ordinary toolbar click opens the sidebar for its window', async () => {
+    await bootConnected();
+    expect(chrome.sidePanel.setPanelBehavior).toHaveBeenCalledWith({
+      openPanelOnActionClick: false,
+    });
+    const clicked = vi.mocked(chrome.action.onClicked.addListener).mock.calls[0]![0];
+    clicked({ id: 7, windowId: 3 } as chrome.tabs.Tab);
+    expect(chrome.sidePanel.open).toHaveBeenCalledWith({ windowId: 3 });
+    expect(chrome.action.openPopup).not.toHaveBeenCalled();
+  });
+
   it('启动时把本地存储限制为仅扩展可信上下文可读', async () => {
     await bootConnected();
     expect(chrome.storage.local.setAccessLevel).toHaveBeenCalledWith({
@@ -967,7 +995,7 @@ describe('decision transport background', () => {
   });
   it('Stop while waiting for the first page prevents a late agent request', async () => {
     const ws = await taskStartSetup();
-    vi.mocked(chrome.tabs.get).mockResolvedValue({
+    vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
       id: 20,
       windowId: 1,
       status: 'loading',
@@ -1027,7 +1055,7 @@ describe('decision transport background', () => {
     'control lost while waiting for the first page (%s) is reported as %s (#53)',
     async (cause, code) => {
       const ws = await taskStartSetup();
-      vi.mocked(chrome.tabs.get).mockResolvedValue({
+      vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
         id: 20,
         windowId: 1,
         status: 'loading',
@@ -2194,6 +2222,15 @@ describe('decision transport background', () => {
     const request = await selectPage(ws);
     const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
     executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+    executor.currentControl.mockReturnValue({
+      sessionId: 's',
+      tabId: 7,
+      tabIds: [7],
+      windowId: 1,
+      phase: 'ready',
+    });
+    executor.controlLossRevision.mockReturnValue(0);
+    executor.sensitiveTargetState.mockResolvedValue('present');
     vi.mocked(
       chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
     ).mockResolvedValue([tab]);
@@ -2218,7 +2255,7 @@ describe('decision transport background', () => {
     return ws;
   }
 
-  it('the in-page card gives one answer per refusal and the waiting task receives it', async () => {
+  it('the native popup gives one answer per refusal and the waiting task receives it', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
     const confirm = {
       target: {
@@ -2238,46 +2275,64 @@ describe('decision transport background', () => {
       true,
       confirm,
     );
-    expect(executeScript).toHaveBeenCalledTimes(1);
-    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+    expect(executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.openPopup).toHaveBeenCalledWith({ windowId: 1 });
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    const spec = (await import('../../utils/sensitive-bar')).barSpec(
+      sensitiveAuth.pendingRequests()[0]!,
+      'en',
+    );
     expect(spec.text.question).toContain('example.com');
     // The round is still waiting for the owner: no result was sent yet.
     const before = ws.frames.filter((f) => f.type === 'agent-request').length;
     const bar = messageHandlers.find((h) => h !== internal)!;
-    const sender = {
-      id: chrome.runtime.id,
-      frameId: 0,
-      tab: { id: 7 },
-      url: 'https://example.com/login',
-    };
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
     // A message with the wrong nonce, another tab or another frame decides
     // nothing, and a "site" answer grants nothing before it is verified.
     for (const [nonce, from] of [
       ['x', sender],
       [spec.nonce, { ...sender, tab: { id: 8 } }],
-      [spec.nonce, { ...sender, frameId: 3 }],
+      [spec.nonce, { ...sender, url: chrome.runtime.getURL('sidepanel.html') }],
     ] as const)
       bar(
-        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce, decision: 'site' },
+        { type: 'zylos-sensitive-auth-decision', tabId: 7, id: spec.id, nonce, decision: 'site' },
         from,
         () => {},
       );
     await flush();
     expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
     bar(
-      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: 'x', decision: 'once' },
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: 'x',
+        decision: 'once',
+      },
       sender,
       () => {},
     );
     bar(
-      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'once' },
-      { ...sender, frameId: 3 },
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: spec.nonce,
+        decision: 'once',
+      },
+      { ...sender, tab: { id: 7 } },
       () => {},
     );
     await flush();
     expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before);
     bar(
-      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'once' },
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 7,
+        id: spec.id,
+        nonce: spec.nonce,
+        decision: 'once',
+      },
       sender,
       () => {},
     );
@@ -2308,21 +2363,149 @@ describe('decision transport background', () => {
       true,
       { target, label: 'Password' },
     );
-    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
+    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+    const spec = (await import('../../utils/sensitive-bar')).barSpec(
+      sensitiveAuth.pendingRequests()[0]!,
+      'en',
+    );
     const bar = messageHandlers.find((h) => h !== internal)!;
     const answer = (decision: string) =>
       bar(
-        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision },
-        { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: 'https://example.com/login' },
+        {
+          type: 'zylos-sensitive-auth-decision',
+          tabId: 7,
+          id: spec.id,
+          nonce: spec.nonce,
+          decision,
+        },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') },
         () => {},
       );
-    const { sensitiveAuth } = await import('../../utils/sensitive-auth');
     const notes = () =>
       ((ws.last('agent-request') as any).execution.results as any[]).filter(
         (r) => r.method === 'owner-permission',
       );
-    return { ws, executeScript, target, answer, sensitiveAuth, notes };
+    return { ws, executeScript, target, answer, sensitiveAuth, notes, spec };
   }
+
+  it('only the native popup can read a value-free pending confirmation', async () => {
+    const card = await cardRefusal();
+    const listener = messageHandlers.find((h) => h !== internal)!;
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
+    const reply = vi.fn();
+    listener({ type: 'sensitive-confirm-read' }, sender, reply);
+    await flush();
+    expect(reply).toHaveBeenCalledWith({
+      ok: true,
+      value: { tabId: 7, spec: card.spec, locale: 'en' },
+    });
+    expect(chrome.windows.getLastFocused).toHaveBeenCalled();
+    expect(chrome.tabs.query).toHaveBeenLastCalledWith({ active: true, windowId: 1 });
+    expect(JSON.stringify(reply.mock.calls)).not.toContain('secret');
+    for (const forged of [
+      { ...sender, tab: { id: 7 } },
+      { ...sender, tab: { id: 7 }, frameId: 3 },
+      { ...sender, url: 'https://example.com/login' },
+      { ...sender, url: chrome.runtime.getURL('sidepanel.html') },
+      { ...sender, url: `${sender.url}?forged=1` },
+      { ...sender, id: 'another-extension' },
+      { id: chrome.runtime.id },
+    ]) {
+      const rejected = vi.fn();
+      listener({ type: 'sensitive-confirm-read' }, forged, rejected);
+      await flush();
+      expect(rejected.mock.calls.some(([response]) => response?.value?.spec)).toBe(false);
+      expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    }
+  });
+
+  it('an authentic popup cannot decide another tab or an inactive target', async () => {
+    const card = await cardRefusal();
+    const listener = messageHandlers.find((h) => h !== internal)!;
+    const sender = { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') };
+    listener(
+      {
+        type: 'zylos-sensitive-auth-decision',
+        tabId: 8,
+        id: card.spec.id,
+        nonce: card.spec.nonce,
+        decision: 'site',
+      },
+      sender,
+      () => {},
+    );
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    vi.mocked(
+      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+    ).mockResolvedValue([{ id: 8, windowId: 1 } as chrome.tabs.Tab]);
+    card.answer('site');
+    await flush();
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
+  });
+
+  it.each(['https://example.com/next', 'https://attacker.example/login'])(
+    'a pending confirmation cannot authorize after the tab URL changed to %s',
+    async (url) => {
+      const card = await cardRefusal();
+      vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
+        id: 7,
+        windowId: 1,
+        url,
+      } as chrome.tabs.Tab);
+      card.answer('site');
+      await flush();
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+    },
+  );
+
+  it('a hash change keeps a confirmation bound to the same document', async () => {
+    const card = await cardRefusal();
+    vi.mocked(chrome.tabs.get as (tabId: number) => Promise<chrome.tabs.Tab>).mockResolvedValue({
+      id: 7,
+      windowId: 1,
+      url: `${card.target.pageUrl}#step2`,
+    } as chrome.tabs.Tab);
+    card.answer('once');
+    await flush();
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(true);
+  });
+
+  it.each(['gone', 'lost'] as const)(
+    'a %s field cannot be authorized between validity checks',
+    async (field) => {
+      const card = await cardRefusal();
+      executor.sensitiveTargetState.mockResolvedValueOnce(field);
+      card.answer('site');
+      await flush();
+      expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+      expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+      expect(((await state()).siteAccess as any).credentials).toEqual([]);
+    },
+  );
+
+  it('a decision cannot authorize a request invalidated while its field is checked', async () => {
+    const card = await cardRefusal();
+    let finish!: (value: 'present') => void;
+    executor.sensitiveTargetState.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    card.answer('site');
+    await flush();
+    expect(finish).toBeTypeOf('function');
+    card.sensitiveAuth.invalidateAll('navigation');
+    finish('present');
+    await flush();
+    await flush();
+    expect(card.sensitiveAuth.hasPending(7)).toBe(false);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
+  });
 
   it.each(['done', 'blocked'] as const)(
     'normal %s completion discards an unused one-time permission',
@@ -2361,13 +2544,14 @@ describe('decision transport background', () => {
     'a matching-token message with sender URL %s cannot decide a card from another origin',
     async (url) => {
       const card = await cardRefusal();
-      const spec = (card.executeScript.mock.calls[0]![0] as any).args[0];
+      const { spec } = card;
       const before = card.ws.frames.filter((f) => f.type === 'agent-request').length;
       const bar = messageHandlers.find((h) => h !== internal)!;
       try {
         bar(
           {
             type: 'zylos-sensitive-auth-decision',
+            tabId: 7,
             id: spec.id,
             nonce: spec.nonce,
             decision: 'site',
@@ -2437,8 +2621,9 @@ describe('decision transport background', () => {
     }
   });
 
-  it('an unavailable in-page card returns the existing sidebar request with no permission', async () => {
+  it('an unavailable native popup returns the existing sidebar request with no permission', async () => {
     const executeScript = vi.fn(async (_: unknown) => [{ result: false }]);
+    vi.mocked(chrome.action.openPopup).mockRejectedValueOnce(new Error('Popup unavailable'));
     const target = {
       tabId: 7,
       pageUrl: 'https://example.com/login',
@@ -2501,19 +2686,28 @@ describe('decision transport background', () => {
         true,
         { target, label: 'Password' },
       );
-      const spec = (executeScript.mock.calls[0]![0] as any).args[0];
-      expect(spec.mode).toBe(mode);
       const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+      const spec = (await import('../../utils/sensitive-bar')).barSpec(
+        sensitiveAuth.pendingRequests()[0]!,
+        'en',
+      );
+      expect(spec.mode).toBe(mode);
       const { sitePasswordAllowed, siteOtpAllowed } = await import('../../utils/site-access');
       const origin = new URL(frameUrl).origin;
       expect(sitePasswordAllowed(frameUrl)).toBe(false);
       const before = ws.frames.filter((f) => f.type === 'agent-request').length;
       const bar = messageHandlers.find((h) => h !== internal)!;
-      // Correct nonce and actual top-frame sender: this reaches the mismatch
+      // Correct nonce and native popup sender: this reaches the mismatch
       // guard, rather than being rejected earlier as a forged message.
       bar(
-        { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'site' },
-        { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: target.pageUrl },
+        {
+          type: 'zylos-sensitive-auth-decision',
+          tabId: 7,
+          id: spec.id,
+          nonce: spec.nonce,
+          decision: 'site',
+        },
+        { id: chrome.runtime.id, url: chrome.runtime.getURL('confirmation.html') },
         () => {},
       );
       await flush();
@@ -2582,8 +2776,8 @@ describe('decision transport background', () => {
     expect(card.notes().filter((n) => n.permission === 'inline-confirm')).toMatchObject([
       { status },
     ]);
-    // The card was removed from the page.
-    expect(card.executeScript.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(card.executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
   };
 
   it('validity check: losing control of the tab ends the wait (debugger bar Cancel)', async () => {
@@ -2788,48 +2982,28 @@ describe('decision transport background', () => {
     await flush();
     expect(sensitiveAuth.hasPending(7)).toBe(false);
     expect(sensitiveAuth.allowedOnce(target)).toBe(false);
-    // The card was removed from the page.
-    expect(executeScript).toHaveBeenCalledTimes(2);
+    // Capturing the new owner's page context is legitimate; confirmation UI
+    // must never be sent into the page as an executeScript argument.
+    expect(
+      executeScript.mock.calls.some(([call]: any[]) =>
+        call.args?.some((arg: any) => arg?.nonce || arg?.mode === 'credential'),
+      ),
+    ).toBe(false);
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
     expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBeGreaterThan(before);
     expect(notes().filter((n) => n.permission === 'inline-confirm')).toEqual([]);
   });
 
-  it('a card that left the page ends the wait with one page-changed note', async () => {
-    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
-    const ws = await refusedField(
-      undefined,
-      async () => {
-        (chrome as any).scripting = { executeScript };
-      },
-      true,
-      {
-        target: {
-          tabId: 7,
-          pageUrl: 'https://example.com/login',
-          frameUrl: 'https://example.com/login',
-          backendNodeId: 5,
-          kind: 'otp',
-        },
-        label: 'Code',
-      },
-    );
-    const spec = (executeScript.mock.calls[0]![0] as any).args[0];
-    const before = ws.frames.filter((f) => f.type === 'agent-request').length;
-    const bar = messageHandlers.find((h) => h !== internal)!;
-    bar(
-      { type: 'zylos-sensitive-auth-decision', id: spec.id, nonce: spec.nonce, decision: 'gone' },
-      { id: chrome.runtime.id, frameId: 0, tab: { id: 7 }, url: 'https://example.com/login' },
-      () => {},
-    );
+  it('closing the native popup or sending gone leaves the request pending and grants nothing', async () => {
+    const card = await cardRefusal();
+    const before = card.ws.frames.filter((f) => f.type === 'agent-request').length;
+    card.answer('gone');
     await flush();
     await flush();
-    expect(ws.frames.filter((f) => f.type === 'agent-request').length).toBe(before + 1);
-    const answered = ws.last('agent-request')! as any;
-    const owner = (answered.execution.results as any[]).filter(
-      (r) => r.method === 'owner-permission',
-    );
-    expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'page-changed' }]);
-    expect(((await state()).siteAccess as any).credentials).toHaveLength(0);
+    expect(card.sensitiveAuth.hasPending(7)).toBe(true);
+    expect(card.sensitiveAuth.allowedOnce(card.target)).toBe(false);
+    expect(card.ws.frames.filter((f) => f.type === 'agent-request')).toHaveLength(before);
+    expect(((await state()).siteAccess as any).credentials).toEqual([]);
   });
 
   it('a sidebar answer settles a pending card with exactly one note', async () => {
@@ -2870,7 +3044,8 @@ describe('decision transport background', () => {
       (r) => r.method === 'owner-permission',
     );
     expect(owner).toMatchObject([{ permission: 'inline-confirm', status: 'allowed-site' }]);
-    expect(executeScript).toHaveBeenCalledTimes(2);
+    expect(executeScript).not.toHaveBeenCalled();
+    expect(chrome.action.setPopup).toHaveBeenCalledWith({ tabId: 7, popup: '' });
   });
 
   it('does not offer a credential grant for a focus-chain refusal (#68 R3 P2-C)', async () => {
@@ -4699,6 +4874,8 @@ describe('follow-up replies to an ended task (agent-task-append-v1)', () => {
     sideContexts.length = 0;
     (chrome.runtime as any).getContexts = vi.fn(async () => sideContexts);
     (chrome as any).action = {
+      ...chrome.action,
+      onClicked: { addListener: vi.fn() },
       setBadgeText: vi.fn(async () => {}),
       setBadgeBackgroundColor: vi.fn(async () => {}),
     };

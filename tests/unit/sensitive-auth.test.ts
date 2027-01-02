@@ -1,5 +1,4 @@
-// In-page sensitive-auth confirmation (#79): state machine, page-action binding
-// and the card itself.
+// Sensitive-auth confirmation: state machine, page-action binding and value-free spec.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 vi.mock('../../utils/site-access', async (importOriginal) => ({
@@ -117,18 +116,6 @@ describe('sensitive-auth state machine', () => {
     // Navigation is reported as such, so the Agent can take a fresh look.
     await expect(refused).resolves.toBe('navigated');
     await expect(m.wait('missing')).resolves.toBe('invalidated');
-  });
-
-  test('a card that left the page settles as page-changed and grants nothing', async () => {
-    const { m } = machine();
-    const r = m.request({ sourceUrl: page, target: target() })!;
-    const outcome = m.wait(r.id);
-    expect(m.cardGone(r.id, 'forged', 7)).toBe(false);
-    expect(m.cardGone(r.id, r.nonce, 8)).toBe(false);
-    expect(m.hasPending(7)).toBe(true);
-    expect(m.cardGone(r.id, r.nonce, 7)).toBe(true);
-    await expect(outcome).resolves.toBe('navigated');
-    expect(m.allowedOnce(target())).toBe(false);
   });
 
   test('the validity check can end a request: no grant, card cleared', async () => {
@@ -375,7 +362,7 @@ describe('page actions honor only a bound one-time confirmation', () => {
   });
 });
 
-describe('confirmation bar', () => {
+describe('confirmation specification', () => {
   afterEach(() => {
     document.body.replaceChildren();
     vi.unstubAllGlobals();
@@ -424,219 +411,5 @@ describe('confirmation bar', () => {
     expect(mismatch.text.once).toBe('仍允许一次');
     // Fixed card: the spec carries no position of the field.
     expect(bar.barSpec(request(), 'en')).not.toHaveProperty('anchor');
-  });
-
-  test('fails closed when the browser cannot prove the card is visible', () => {
-    vi.stubGlobal('chrome', { runtime: { sendMessage: vi.fn() } });
-    const spec = bar.barSpec(request(), 'en');
-    // jsdom has no popover top layer and no IntersectionObserver v2.
-    expect(bar.renderSensitiveBar(spec)).toBe(false);
-    expect(document.body.children).toHaveLength(0);
-  });
-
-  test('renders in a closed, unlabeled top-layer host and ignores untrusted clicks', () => {
-    const sendMessage = vi.fn(async () => {});
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    let report: ((entries: unknown[]) => void) | undefined;
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(cb: (entries: unknown[]) => void) {
-          report = cb;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    const showPopover = vi.fn();
-    (HTMLElement.prototype as any).showPopover = showPopover;
-    try {
-      const spec = bar.barSpec(request(), 'en');
-      spec.expiresAt = Date.now() + 60_000;
-      expect(bar.renderSensitiveBar(spec)).toBe(true);
-      const host = document.body.lastElementChild as HTMLElement;
-      expect(showPopover).toHaveBeenCalled();
-      expect(host.id).toBe('');
-      // Reachable by screen readers; Agent input is refused separately.
-      expect(host.hasAttribute('aria-hidden')).toBe(false);
-      expect(host.shadowRoot).toBeNull();
-      expect(host.style.cssText).toContain('opacity: 1 !important');
-      report?.([{ isVisible: true }]);
-      host.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      expect(sendMessage).not.toHaveBeenCalled();
-      expect(document.body.textContent).not.toContain('Verification');
-      bar.removeSensitiveBar();
-      expect(host.isConnected).toBe(false);
-      expect(sendMessage).not.toHaveBeenCalled();
-    } finally {
-      delete (HTMLElement.prototype as any).showPopover;
-    }
-  });
-
-  test('page-synthesized clicks on the card buttons decide nothing', async () => {
-    vi.useFakeTimers();
-    const sendMessage = vi.fn(async (_: unknown) => {});
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    let report: ((entries: unknown[]) => void) | undefined;
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        constructor(cb: (entries: unknown[]) => void) {
-          report = cb;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    (HTMLElement.prototype as any).showPopover = vi.fn();
-    // Open the shadow root for the test only, so the buttons can be reached.
-    const attach = Element.prototype.attachShadow;
-    let shadow: ShadowRoot | undefined;
-    Element.prototype.attachShadow = function (this: Element, init: ShadowRootInit) {
-      shadow = attach.call(this, { ...init, mode: 'open' });
-      return shadow;
-    };
-    const proto = Element.prototype as any;
-    const matches = proto.matches;
-    proto.matches = function (this: Element, selector: string) {
-      return selector === ':popover-open' ? true : matches.call(this, selector);
-    };
-    const rects = proto.getClientRects;
-    proto.getClientRects = () => [{}];
-    try {
-      const spec = bar.barSpec(request(), 'en');
-      spec.expiresAt = Date.now() + 60_000;
-      expect(bar.renderSensitiveBar(spec)).toBe(true);
-      report?.([{ isVisible: true }]);
-      await vi.advanceTimersByTimeAsync(2000);
-      const buttons = [...shadow!.querySelectorAll('button')];
-      expect(buttons.map((b) => b.textContent)).toEqual(
-        expect.arrayContaining(['Just this once', 'Allow this site', "Don't allow"]),
-      );
-      for (const button of buttons) {
-        button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-        // Focused first, so only the isTrusted check can reject the click.
-        button.focus();
-        button.click();
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 1, clientY: 1 }));
-      }
-      expect(sendMessage).not.toHaveBeenCalled();
-      bar.removeSensitiveBar();
-    } finally {
-      Element.prototype.attachShadow = attach;
-      proto.matches = matches;
-      proto.getClientRects = rects;
-      delete (HTMLElement.prototype as any).showPopover;
-      vi.useRealTimers();
-    }
-  });
-
-  test('tampering ends the request as a denial; a removed card as gone', async () => {
-    const sendMessage = vi.fn(async (_: unknown) => {});
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    (HTMLElement.prototype as any).showPopover = vi.fn();
-    try {
-      for (const [attack, expected] of [
-        [(host: HTMLElement) => host.setAttribute('style', 'opacity:0'), 'deny'],
-        [(host: HTMLElement) => host.remove(), 'gone'],
-      ] as const) {
-        sendMessage.mockClear();
-        const spec = bar.barSpec(request(), 'en');
-        spec.expiresAt = Date.now() + 60_000;
-        expect(bar.renderSensitiveBar(spec)).toBe(true);
-        const host = document.body.lastElementChild as HTMLElement;
-        // Unrelated page changes do not count.
-        document.body.prepend(document.createElement('span'));
-        await new Promise((r) => setTimeout(r, 0));
-        expect(sendMessage).not.toHaveBeenCalled();
-        attack(host);
-        await new Promise((r) => setTimeout(r, 0));
-        // An attribute change is tampering (deny); removal means the card is gone.
-        expect(sendMessage).toHaveBeenCalledWith(
-          expect.objectContaining({
-            id: 'req',
-            nonce: 'n',
-            decision: expected,
-          }),
-        );
-        expect(host.isConnected).toBe(false);
-        document.body.replaceChildren();
-      }
-    } finally {
-      delete (HTMLElement.prototype as any).showPopover;
-    }
-  });
-
-  test('a card that vanishes without a parent mutation reports gone within ~500 ms', async () => {
-    vi.useFakeTimers();
-    const sendMessage = vi.fn(async (_: unknown) => {});
-    vi.stubGlobal('chrome', { runtime: { sendMessage } });
-    vi.stubGlobal(
-      'IntersectionObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    const proto = Element.prototype as any;
-    const matches = proto.matches;
-    const rects = proto.getClientRects;
-    let rendered = true;
-    proto.matches = function (this: Element, selector: string) {
-      return selector === ':popover-open' ? true : matches.call(this, selector);
-    };
-    proto.getClientRects = function () {
-      return rendered ? [{}] : [];
-    };
-    (HTMLElement.prototype as any).showPopover = vi.fn();
-    try {
-      const cases: [string, () => void][] = [
-        // A dialog holding the card closes: still in the DOM, no box any more.
-        ['holder hidden', () => (rendered = false)],
-        // The page replaces body: the card's parent is not mutated itself.
-        [
-          'body replaced',
-          () =>
-            document.documentElement.replaceChild(document.createElement('body'), document.body),
-        ],
-      ];
-      for (const [, vanish] of cases) {
-        rendered = true;
-        sendMessage.mockClear();
-        const spec = bar.barSpec(request(), 'en');
-        spec.expiresAt = Date.now() + 60_000;
-        expect(bar.renderSensitiveBar(spec)).toBe(true);
-        await vi.advanceTimersByTimeAsync(1000);
-        expect(sendMessage).not.toHaveBeenCalled();
-        vanish();
-        await vi.advanceTimersByTimeAsync(600);
-        expect(sendMessage).toHaveBeenCalledWith(
-          expect.objectContaining({ id: 'req', nonce: 'n', decision: 'gone' }),
-        );
-        bar.removeSensitiveBar();
-        document.body.replaceChildren();
-      }
-    } finally {
-      proto.matches = matches;
-      proto.getClientRects = rects;
-      delete (HTMLElement.prototype as any).showPopover;
-      vi.useRealTimers();
-    }
-  });
-
-  test('showSensitiveBar fails closed when the bar cannot render', async () => {
-    vi.stubGlobal('chrome', {
-      scripting: { executeScript: vi.fn(async () => Promise.reject(new Error('no access'))) },
-    });
-    expect(await bar.showSensitiveBar(7, bar.barSpec(request(), 'en'))).toBe(false);
-    vi.stubGlobal('chrome', { scripting: { executeScript: vi.fn(async () => [{}]) } });
-    expect(await bar.showSensitiveBar(7, bar.barSpec(request(), 'en'))).toBe(false);
   });
 });

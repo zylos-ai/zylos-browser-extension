@@ -208,12 +208,13 @@ import {
   sensitiveAuth,
   type AuthRequest,
 } from '../../utils/sensitive-auth';
+import { SENSITIVE_BAR_MESSAGE, barSpec } from '../../utils/sensitive-bar';
 import {
-  SENSITIVE_BAR_MESSAGE,
-  barSpec,
-  hideSensitiveBar,
-  showSensitiveBar,
-} from '../../utils/sensitive-bar';
+  CONFIRMATION_READ,
+  showSensitivePopup,
+  hideSensitivePopup,
+  isConfirmationSender,
+} from '../../utils/sensitive-popup';
 import type { SensitiveConfirm } from '../../utils/automation/page-actions';
 
 const BACKOFF_MIN_MS = 1000;
@@ -1093,8 +1094,8 @@ export function startRemoteBackground() {
                 // Only when the in-page card below cannot answer: one note per refusal.
                 sidebarNote = credentialNote('requested', frameOrigin || target.origin);
               }
-              // In-page confirmation card (#79), fixed in the page's corner and bound to
-              // this exact element. If it cannot render, the refusal above stays the
+              // Browser-managed confirmation popup, bound to this exact element.
+              // If it cannot open, the refusal above stays the
               // answer (fail-closed) and the sidebar prompt remains the fallback.
               const [foregroundTab] = confirm
                 ? await chrome.tabs
@@ -1128,13 +1129,10 @@ export function startRemoteBackground() {
                   summary: confirm.label,
                 });
                 if (request) {
-                  // Wait before showing, so an outcome that arrives while the card is
-                  // being injected (the page removes it at once) is not lost.
+                  // Register the waiter before opening the native popup so an immediate
+                  // owner answer or cancellation cannot be lost.
                   const waiting = waitForConfirm(request, taskId, hasUpdates);
-                  const shown = await showSensitiveBar(
-                    page.tabId,
-                    barSpec(request, workerLocale()),
-                  );
+                  const shown = await showSensitivePopup(page.tabId, request.id);
                   if (!shown) {
                     sensitiveAuth.invalidateTab(page.tabId, 'bar-unavailable');
                     await waiting;
@@ -2403,7 +2401,13 @@ export function startRemoteBackground() {
         void connect();
     });
   });
-  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  // A pending request uses a native action popup; otherwise the toolbar still
+  // opens the existing sidebar. Call open directly in the owner's click gesture.
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {});
+  chrome.action.onClicked.addListener((tab) => {
+    if (typeof tab.windowId === 'number')
+      void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+  });
 
   function siteConnection() {
     return `${runtimeEpoch}:${generation}`;
@@ -2440,8 +2444,8 @@ export function startRemoteBackground() {
       throw new Error('ui.error.currentSiteChanged');
   }
 
-  // ------------------------------------------- in-page confirmation bar (#79)
-  sensitiveAuth.setListener(({ tabId }) => void hideSensitiveBar(tabId));
+  // ------------------------------------------- native confirmation popup
+  sensitiveAuth.setListener(({ tabId }) => void hideSensitivePopup(tabId));
   // Resolve with the owner's answer, or end the wait as soon as the request is no
   // longer valid. One check every 500 ms covers every way a wait can end without
   // an answer; any failure drops the card and leaves no permission behind.
@@ -2541,61 +2545,77 @@ export function startRemoteBackground() {
   chrome.webNavigation?.onCommitted?.addListener(invalidateOnNavigation);
   chrome.webNavigation?.onHistoryStateUpdated?.addListener(invalidateOnNavigation);
   chrome.tabs?.onRemoved?.addListener((tabId) => sensitiveAuth.invalidateTab(tabId, 'tab-closed'));
-  chrome.runtime.onMessage.addListener((raw, sender) => {
-    const tabId = sender.tab?.id;
-    if (
-      !raw ||
-      typeof raw !== 'object' ||
-      (raw as { type?: unknown }).type !== SENSITIVE_BAR_MESSAGE ||
-      sender.id !== chrome.runtime.id ||
-      sender.frameId !== 0 ||
-      typeof tabId !== 'number'
-    )
-      return false;
-    const { id, nonce, decision } = raw as Record<string, unknown>;
-    if (
-      typeof id !== 'string' ||
-      typeof nonce !== 'string' ||
-      (decision !== 'once' && decision !== 'site' && decision !== 'deny' && decision !== 'gone')
-    )
-      return false;
+  chrome.runtime.onMessage.addListener((raw, sender, reply) => {
+    if (!raw || typeof raw !== 'object' || !isConfirmationSender(sender)) return false;
+    const message = raw as Record<string, unknown>;
+    if (message.type !== CONFIRMATION_READ && message.type !== SENSITIVE_BAR_MESSAGE) return false;
     void (async () => {
       await boot;
-      // Verify id, token and tab before anything is granted. The bar
-      // lives in the task page's top frame; anything else is not the owner's bar.
-      const pending = sensitiveAuth.verify(id, nonce, tabId);
-      if (!pending || originOf(sender.url ?? '') !== pending.sourceOrigin) return;
-      if (decision === 'gone') {
-        // The card left the page (dialog closed, body replaced): nothing is allowed,
-        // and the Agent is told to take a fresh look.
-        sensitiveAuth.cardGone(id, nonce, tabId);
-        return;
+      // A native popup owns focus without being a tabs window. currentWindow
+      // can then resolve to no normal window; the last focused tabs window is
+      // the one underneath the popup.
+      const window = await chrome.windows.getLastFocused();
+      const [active] = await chrome.tabs.query({ active: true, windowId: window.id });
+      if (message.type === CONFIRMATION_READ) {
+        const request = sensitiveAuth.pendingRequests().find((r) => r.target.tabId === active?.id);
+        // Dynamic toolbar configuration may survive a worker restart even
+        // though the in-memory authorization request never does.
+        if (!request && typeof active?.id === 'number') void hideSensitivePopup(active.id);
+        return {
+          ok: true,
+          value: request
+            ? {
+                tabId: request.target.tabId,
+                spec: barSpec(request, workerLocale()),
+                locale: workerLocale(),
+              }
+            : null,
+        };
       }
+      const { id, nonce, decision, tabId } = message;
+      if (
+        typeof id !== 'string' ||
+        typeof nonce !== 'string' ||
+        typeof tabId !== 'number' ||
+        (decision !== 'once' && decision !== 'site' && decision !== 'deny')
+      )
+        return { ok: false, error: 'stale' };
+      const pending = sensitiveAuth.verify(id, nonce, tabId);
+      if (!pending || active?.id !== tabId) return { ok: false, error: 'stale' };
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!tab?.url || tab.url.split('#')[0] !== pending.target.pageUrl.split('#')[0])
+        return { ok: false, error: 'stale' };
+      // The field may have disappeared since the last periodic validity check.
+      const field = await sensitiveTargetState(pending.target).catch(() => 'lost' as const);
+      if (field !== 'present') {
+        sensitiveAuth.end(id, field === 'gone' ? 'navigated' : 'withdrawn');
+        sensitiveAuth.invalidateTab(tabId, field === 'gone' ? 'navigation' : 'withdrawn');
+        return { ok: false, error: 'stale' };
+      }
+      // A navigation, task cancellation or sidebar answer during an await wins.
+      if (!sensitiveAuth.verify(id, nonce, tabId)) return { ok: false, error: 'stale' };
       if (decision === 'site' && !pending.mismatch) {
-        // Existing revocable, expiring exact-origin credential rule; audit is origin-only.
-        // Stored before the decision resolves, so the Agent's retry sees it.
         try {
           await grantSiteCredential(pending.targetOrigin, SITE_GRANT_MINUTES);
         } catch (error) {
-          // Not stored (for example the rule limit): settle as declined and tell the
-          // owner, instead of waiting for the timeout.
           sensitiveAuth.decide(id, nonce, 'deny', tabId);
           sensitiveAuth.invalidateTab(tabId, 'deny');
           state.error = panelErrorMessage(error);
           publish();
-          return;
+          return { ok: false, error: 'failed' };
         }
         if (state.siteAccessSuggestion?.sensitive) state.siteAccessSuggestion = undefined;
         clearPageContexts();
         publish();
       }
       const result = sensitiveAuth.decide(id, nonce, decision, tabId);
-      // A forged token or another tab's message decides nothing; a refused or
-      // denied answer drops the tab back to blocked.
       if ((result.ok && result.decision === 'deny') || (!result.ok && result.reason === 'mismatch'))
         sensitiveAuth.invalidateTab(tabId, 'deny');
-    })().catch(() => {});
-    return false;
+      if (result.ok || (!result.ok && result.reason === 'mismatch'))
+        void hideSensitivePopup(tabId, id);
+      return result.ok ? { ok: true } : { ok: false, error: 'stale' };
+    })().then(reply, () => reply({ ok: false, error: 'unavailable' }));
+    return true;
   });
 
   // ---------------------------------------------------------------- panel

@@ -1,14 +1,7 @@
-// In-page sensitive-auth confirmation (#79): one shared state for OTP and password
-// fields.
-//
-// The extension refuses a sensitive action (SENSITIVE_INPUT), then asks the owner in
-// a card fixed in the page's bottom-right corner. The owner may allow exactly one bound action,
-// allow the site (an existing revocable, expiring credential rule, created by the
-// caller), or deny. Everything else — deny, timeout, navigation, a different target
-// element — leaves the action blocked. A source/target site mismatch is blocked by
-// default: the card is red and only an explicit one-time allow can lift it.
-//
-// Nothing here ever sees or stores the sensitive value.
+// Shared OTP/password authorization state. The browser-managed popup and sidebar
+// only collect the owner's answer; grants remain bound to the original target.
+// Timeout, navigation, task end or a different element never grant permission.
+// This module never sees or stores a sensitive value.
 
 export type SensitiveKind = 'otp' | 'password';
 export type AuthDecision = 'once' | 'site' | 'deny';
@@ -29,7 +22,7 @@ export type AuthTarget = {
 
 export type AuthRequest = {
   id: string;
-  /** Shared only with the bar's isolated world; a page cannot forge a decision. */
+  /** Shared only with the trusted extension confirmation UI. */
   nonce: string;
   /** Origin of the page the task is working on. */
   sourceOrigin: string;
@@ -175,7 +168,7 @@ export function createSensitiveAuth(
     },
 
     /**
-     * Apply the owner's choice from the bar. `site` is accepted for OTP/password
+     * Apply the owner's choice from the trusted confirmation UI. `site` is accepted for OTP/password
      * only; the caller then creates the revocable, expiring site credential rule.
      */
     decide(id: string, nonce: string, decision: AuthDecision, tabId: number): DecideResult {
@@ -189,7 +182,7 @@ export function createSensitiveAuth(
       return result;
     },
 
-    /** The pending request for a bar message, only if id, token and tab all match. */
+    /** The pending request for a confirmation message, only if id, token and tab all match. */
     verify(id: string, nonce: string, tabId: number): AuthRequest | undefined {
       sweep();
       const request = pending.get(id);
@@ -214,15 +207,6 @@ export function createSensitiveAuth(
         return true;
       }
       return false;
-    },
-
-    /** The card left the page before an answer: settle as page-changed, grant nothing. */
-    cardGone(id: string, nonce: string, tabId: number): boolean {
-      const request = this.verify(id, nonce, tabId);
-      if (!request) return false;
-      pending.delete(id);
-      settle(id, 'navigated');
-      return true;
     },
 
     /** Resolves with the owner's answer, or why there is none. */
@@ -307,7 +291,7 @@ export function createSensitiveAuth(
     },
 
     sweep,
-    /** Called when a tab's pending request or grants are dropped (bar must go). */
+    /** Called when a tab's pending request or grants are dropped (popup must stop offering it). */
     setListener(fn: typeof options.onChange) {
       listener = fn;
     },
@@ -316,5 +300,5 @@ export function createSensitiveAuth(
 
 export type SensitiveAuth = ReturnType<typeof createSensitiveAuth>;
 
-/** The background's single instance, shared by page actions and the bar handler. */
+/** The background's single instance, shared by page actions and the confirmation handler. */
 export const sensitiveAuth: SensitiveAuth = createSensitiveAuth();
