@@ -4,21 +4,19 @@
 
 ### Added
 
-- In-page confirmation card for one-time code and password fields (#79). When
-  the Agent is refused on such a field, a card in the page's bottom-right corner
-  names the site and offers Just this once / Allow this site (60 min, also
-  covers passwords and keys, revocable) / Don't allow. The task waits for the
-  answer (up to 2 minutes) and the Agent gets it in the same round. The wait
-  also ends, with nothing allowed, when the field goes away, the page changes,
-  control of the tab or site access is withdrawn, or the owner sends a new
-  message. A field from a different site than the task page gets a red card,
-  blocked by default. Known limits: no card when the task's tab is not the one
-  in front (the Agent is told to ask the owner to open it); if the card cannot
-  render, the field stays refused and the sidebar prompt remains.
-  The card isolates text direction and writing mode from the page. Changing its
-  position or button geometry while it waits cancels the request without a grant
-  (including a window resize that moves it). Pages using CSS ancestor zoom use
-  the sidebar fallback; ordinary browser zoom is unaffected.
+- Browser-managed confirmation popup for one-time code and password fields (#79).
+  When an Agent action is refused, a compact popup under the toolbar icon shows
+  the current and target websites and offers Allow once / Allow this site
+  (60 minutes, revocable) / Deny. It never displays the sensitive value. A
+  cross-site target gets a warning and only one-time allow or deny.
+  The existing authorization checks bind one-time permission to the field,
+  page, tab and task; expiry, navigation, cancellation and failed writes do not
+  leave a reusable permission. The task waits up to 2 minutes for the answer.
+  Closing the popup leaves the request pending and the toolbar can reopen it;
+  browser window resizing is not itself a rejection. The website cannot restyle
+  or reposition the native popup. If it cannot open, the original sidebar
+  request stays available. Ordinary toolbar clicks still open the sidebar
+  whenever no confirmation is pending.
 
 ## [0.20.4] - 2026-12-18
 

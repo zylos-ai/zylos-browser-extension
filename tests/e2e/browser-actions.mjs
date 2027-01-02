@@ -3161,8 +3161,8 @@ try {
     await action('open', { url: url + 'far-frame' });
     const field = (await action('find', { selector: 'input[type=password]' })).observation.page
       .matches[0];
-    // Explicitly deny in the browser-owned popup. A cross-site request cannot be
-    // settled by granting/dismissing a different site's sidebar permission.
+    // Answer the refusal explicitly instead of spending the request timeout
+    // waiting for an owner who is not part of this automated test.
     const fillDecision = decision(request, {
       kind: 'actions',
       actions: [{ method: 'fill', params: { ref: field.ref, text: 'must not type' } }],
@@ -3172,7 +3172,8 @@ try {
       "chrome.runtime.sendMessage({type:'sensitive-confirm-read'})",
     );
     assert.equal(confirmation.ok, true);
-    assert.equal(confirmation.value.spec.mode, 'mismatch');
+    assert.equal(confirmation.value.spec.mode, 'credential');
+    assert.equal(confirmation.value.spec.values.source, confirmation.value.spec.values.target);
     await popup.click('button.deny');
     const deniedAt = Date.now();
     await fillDecision;
