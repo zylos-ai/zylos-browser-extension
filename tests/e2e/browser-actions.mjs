@@ -3427,9 +3427,13 @@ try {
       request = await nextRound(request);
       return request.request.execution;
     };
-    await action('open', { url: url + 'card-page' });
+    const opened = await action('open', { url: url + 'card-page' });
     const { targetInfos } = await cdp('Target.getTargets');
-    const pageTarget = targetInfos.find((t) => t.type === 'page' && t.url.includes('card-page'));
+    const taskTabId = opened.observation.target.id;
+    const debuggerTargets = await workerEval('chrome.debugger.getTargets()');
+    const taskTarget = debuggerTargets.find((t) => t.tabId === taskTabId);
+    assert.ok(taskTarget, 'the controller must select this task, not an older test tab');
+    const pageTarget = targetInfos.find((t) => t.targetId === taskTarget.id);
     const { sessionId: page } = await cdp('Target.attachToTarget', {
       targetId: pageTarget.targetId,
       flatten: true,
