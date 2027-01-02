@@ -45,6 +45,7 @@ export function renderSensitiveBar(spec: BarSpec) {
     'border:0!important;overflow:visible!important;display:block!important;' +
     'opacity:1!important;visibility:visible!important;filter:none!important;' +
     'transform:none!important;clip-path:none!important;mix-blend-mode:normal!important;' +
+    'direction:ltr!important;writing-mode:horizontal-tb!important;zoom:1!important;' +
     'background:transparent!important;z-index:2147483647!important;';
   host.style.cssText = HOST_STYLE;
   host.popover = 'manual';
@@ -55,7 +56,7 @@ export function renderSensitiveBar(spec: BarSpec) {
   const accent = danger ? '#dc2626' : '#2563eb';
   const style = document.createElement('style');
   style.textContent = `
-    .card{position:fixed;right:16px;bottom:16px;box-sizing:border-box;max-width:320px;width:max-content;min-width:220px;
+    .card{direction:ltr;writing-mode:horizontal-tb;unicode-bidi:isolate;position:fixed;right:16px;bottom:16px;box-sizing:border-box;max-width:320px;width:max-content;min-width:220px;
       font:12.5px/1.4 system-ui,-apple-system,"Segoe UI","PingFang SC",sans-serif;color:#111827;
       background:${danger ? '#fef2f2' : '#fff'};border:1px solid ${danger ? '#fecaca' : '#e5e7eb'};
       border-left:3px solid ${accent};border-radius:8px;padding:8px 10px;
@@ -104,6 +105,34 @@ export function renderSensitiveBar(spec: BarSpec) {
   details.append(list, el('div', 'hint', spec.text.hint));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let frame = 0;
+  let geometry: number[] = [];
+  const controls: Element[] = [];
+  // A top-layer popover still participates in ancestor CSS zoom. Do not offer
+  // an authorization surface in a zoomed subtree, or adopt a new position after
+  // a page moves it. Browser/OS zoom is unaffected by this CSS-only check.
+  const ancestors: Element[] = [];
+  const safeAncestors = () => {
+    let node: Element | null = host;
+    let index = 0;
+    while (node) {
+      if (ancestors[index++] !== node) return false;
+      const zoom = getComputedStyle(node).zoom || '1';
+      if (zoom !== 'normal' && Number(zoom) !== 1) return false;
+      node = node.parentElement;
+    }
+    return index === ancestors.length;
+  };
+  const measure = () =>
+    [card, ...controls].flatMap((node) => {
+      const r = node.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height];
+    });
+  const sameGeometry = () => {
+    if (!safeAncestors()) return false;
+    const current = measure();
+    return current.length === geometry.length && current.every((n, i) => n === geometry[i]);
+  };
   // Clickjacking defenses: a decision counts only if the card was
   // actually visible (IntersectionObserver v2: opacity, filters, transforms and
   // occlusion), has been on screen for ARM_MS, the host was not tampered with,
@@ -160,19 +189,31 @@ export function renderSensitiveBar(spec: BarSpec) {
   const done = () => {
     clearTimeout(timer);
     clearInterval(liveness);
-    removeEventListener('resize', rearm);
+    cancelAnimationFrame(frame);
     observer.disconnect();
     mutations.disconnect();
     if (scope.__zylosSensitiveCard === done) delete scope.__zylosSensitiveCard;
     host.remove();
   };
   scope.__zylosSensitiveCard = done;
+  const invalidateGeometry = () => {
+    if (tampered) return;
+    tampered = true;
+    done();
+    report('deny');
+  };
   const armed = () => !!visibleSince && performance.now() - visibleSince >= ARM_MS;
   const accepted = (event: Event) => {
     // Pages cannot synthesize a trusted click; the Agent's input is paused by the
     // extension while this card is pending, so a trusted click is the user's.
     if (!event.isTrusted || tampered || !host.isConnected) return false;
     if (host.style.cssText !== hostStyle || !host.matches(':popover-open')) return false;
+    // Check synchronously as well as every animation frame: a page can move the
+    // card between the last frame and pointerdown/up or keyboard activation.
+    if (!sameGeometry()) {
+      invalidateGeometry();
+      return false;
+    }
     const target = event.currentTarget as Element;
     if (!armed()) {
       // A click that arrives too early restarts the timer: a user already
@@ -199,10 +240,18 @@ export function renderSensitiveBar(spec: BarSpec) {
     const b = el('button', cls, label) as HTMLButtonElement;
     b.type = 'button';
     b.addEventListener('pointerdown', (event) => {
+      if (!sameGeometry()) {
+        invalidateGeometry();
+        return;
+      }
       press = event.isTrusted ? { button: b, at: performance.now() } : null;
+    });
+    b.addEventListener('pointerup', () => {
+      if (!sameGeometry()) invalidateGeometry();
     });
     b.addEventListener('click', onClick);
     row.append(b);
+    controls.push(b);
     return b;
   };
   if (spec.mode === 'mismatch') {
@@ -215,13 +264,16 @@ export function renderSensitiveBar(spec: BarSpec) {
     button(spec.text.deny, 'text', choose('deny'));
   }
   const more = button(`${spec.text.details} ▾`, 'text more', (event) => {
-    if (!event.isTrusted) return;
+    if (!accepted(event)) return;
     // Layout changes: restart the arm delay (the observer only reports changes,
     // so clearing it here would leave every button dead).
     if (visibleSince) visibleSince = performance.now();
     press = null;
     details.hidden = !details.hidden;
     more.textContent = `${spec.text.details} ${details.hidden ? '▾' : '▴'}`;
+    // This layout change came from an accepted owner action in our closed root.
+    // Disarm and take a fresh baseline only for this explicit details toggle.
+    geometry = measure();
   });
   card.setAttribute('aria-label', spec.text.question);
   card.append(q, row, details);
@@ -239,20 +291,31 @@ export function renderSensitiveBar(spec: BarSpec) {
     .pop();
   const parent = modal ?? document.body ?? document.documentElement;
   parent.append(host);
+  for (let node: Element | null = host; node; node = node.parentElement) ancestors.push(node);
+  if (!safeAncestors()) {
+    done();
+    return false;
+  }
   host.showPopover();
   const hostStyle = host.style.cssText;
+  geometry = measure();
   observer.observe(card);
   mutations.observe(host, { attributes: true });
   mutations.observe(parent, { childList: true });
 
-  // The card is fixed in the bottom-right corner (CSS above) and never follows
-  // the page's layout, so a page cannot move it under the pointer. A window
-  // resize can shift it: restart the arm delay then, like the details toggle.
-  function rearm() {
-    if (visibleSince) visibleSince = performance.now();
-    press = null;
+  // Never re-arm a page-induced move in its new location. Even a stable moved
+  // button can be under a page control the owner intended to click.
+  function watchGeometry() {
+    // Removal/hidden holders have a distinct page-changed outcome, handled by
+    // the liveness check. Do not turn that into a layout-tampering denial.
+    if (gone()) return;
+    if (!sameGeometry()) {
+      invalidateGeometry();
+      return;
+    }
+    frame = requestAnimationFrame(watchGeometry);
   }
-  addEventListener('resize', rearm, { passive: true });
+  frame = requestAnimationFrame(watchGeometry);
   // Timeout: the card disappears; the background expires the request on its own.
   timer = setTimeout(done, Math.max(0, spec.expiresAt - Date.now()));
   return true;

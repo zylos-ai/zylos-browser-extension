@@ -3360,6 +3360,66 @@ try {
     }
   });
 
+  await check('in-page card: restricted foreground tabs report not visible (#79)', async () => {
+    let request = await askLoop(
+      'Loop: explain a password refusal while a browser page is in front',
+    );
+    const action = async (method, params = {}) => {
+      await decision(request, { kind: 'actions', actions: [{ method, params }] });
+      request = await nextRound(request);
+      return request.request.execution;
+    };
+    await action('open', { url: url + 'card-page' });
+    const taskTab = (await panelState()).task.tabId;
+    const { targetInfos } = await cdp('Target.getTargets');
+    const taskTarget = targetInfos.find(
+      (target) => target.type === 'page' && target.url.includes('card-page'),
+    );
+    const { sessionId: taskPage } = await cdp('Target.attachToTarget', {
+      targetId: taskTarget.targetId,
+      flatten: true,
+    });
+    for (const foregroundUrl of ['about:blank', 'chrome://newtab/', 'chrome://version/']) {
+      const fieldRef = (await action('find', { selector: '#field' })).observation.page.matches[0]
+        .ref;
+      const foreground = await previewPanel(
+        `chrome.tabs.create({url:${JSON.stringify(foregroundUrl)},active:true})`,
+      );
+      try {
+        await eventually(async () =>
+          previewPanel(
+            `chrome.tabs.query({active:true,currentWindow:true}).then(tabs=>tabs[0]?.id===${foreground.id}&&!tabs[0]?.pendingUrl)`,
+          ),
+        );
+        const execution = await action('fill', {
+          ref: fieldRef,
+          text: 'must-not-fill',
+        });
+        const notes = execution.results.filter((result) => result.method === 'owner-permission');
+        assert.deepEqual(
+          notes.map((note) => note.status),
+          ['tab-not-visible'],
+        );
+        const fieldState = await cdp(
+          'Runtime.evaluate',
+          {
+            expression:
+              "({value:document.querySelector('#field').value,card:!!document.querySelector('[popover]')})",
+            returnByValue: true,
+          },
+          taskPage,
+        );
+        assert.deepEqual(fieldState.result.value, { value: '', card: false });
+        assert.equal((await panelState()).siteAccessSuggestion, undefined);
+        console.log('E2E79 restricted foreground:', foregroundUrl, JSON.stringify(notes));
+      } finally {
+        await previewPanel(`chrome.tabs.remove(${foreground.id})`);
+        await previewPanel(`chrome.tabs.update(${taskTab},{active:true})`);
+      }
+    }
+    await finishLoop(request, 'Restricted foreground checks done');
+  });
+
   await check('in-page card: fixed corner, real click rules, once and deny (#79)', async () => {
     let request = await askLoop('Loop: fill a password after the in-page card');
     const action = async (method, params = {}) => {
@@ -3475,7 +3535,13 @@ try {
     );
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(await cardShown(), true, 'a press from before arming must not answer the card');
-    await realClick(second["Don't allow"] ?? second['不允许']);
+    const detailsButton = Object.entries(second).find(([label]) => /Details|详情/.test(label));
+    assert.ok(detailsButton);
+    await realClick(detailsButton[1]);
+    await sleep(900);
+    assert.equal(await cardShown(), true, 'an owner details toggle must not cancel the card');
+    const expanded = await cardButtons();
+    await realClick(expanded["Don't allow"] ?? expanded['不允许']);
     await fill;
     request = await nextRound(request);
     notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
@@ -3486,6 +3552,79 @@ try {
     );
     assert.equal(await pageEval("document.querySelector('#field').value"), '');
     console.log("E2E79 don't allow: not filled");
+
+    // R6: inherited direction/writing-mode must never swap the allow and deny
+    // locations, including a direction the page set before the card appeared.
+    await pageEval(
+      "document.documentElement.dir='rtl'; document.body.style.writingMode='vertical-rl'",
+    );
+    fieldRef = await ref();
+    fill = decision(request, {
+      kind: 'actions',
+      actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill-rtl' } }],
+    });
+    await eventually(cardShown, 8000);
+    const rtl = await cardButtons();
+    const denyPosition = rtl["Don't allow"] ?? rtl['不允许'];
+    await pageEval(
+      "document.documentElement.dir='ltr'; document.body.style.writingMode='horizontal-tb'",
+    );
+    await sleep(900);
+    if (await cardShown()) {
+      assert.deepEqual(await cardButtons(), rtl, 'a surviving card must not move any button');
+      await realClick(denyPosition);
+    }
+    await fill;
+    request = await nextRound(request);
+    notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
+    assert.deepEqual(
+      notes.map((n) => n.status),
+      ['declined'],
+    );
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    console.log(
+      'E2E79 RTL/writing-mode: no swapped authorization, declined or cancelled on layout change',
+    );
+
+    // A page can change zoom after the card armed, then leave it stable under
+    // another control. Never re-arm that moved card, even after a long wait.
+    for (const ancestor of ['document.documentElement', 'document.body']) {
+      for (const zoom of ['0.5', '2']) {
+        fieldRef = await ref();
+        fill = decision(request, {
+          kind: 'actions',
+          actions: [{ method: 'fill', params: { ref: fieldRef, text: 'must-not-fill-zoom' } }],
+        });
+        await eventually(cardShown, 8000);
+        await sleep(900);
+        const beforeZoom = await cardButtons();
+        await pageEval(`${ancestor}.style.zoom=${JSON.stringify(zoom)}`);
+        // A real click at the old allow position must never authorize anything.
+        await realClick(beforeZoom['Just this once'] ?? beforeZoom['仅这一次']);
+        await fill;
+        request = await nextRound(request);
+        notes = request.request.execution.results.filter((r) => r.method === 'owner-permission');
+        assert.deepEqual(
+          notes.map((n) => n.status),
+          ['declined'],
+        );
+        assert.equal(await cardShown(), false);
+        assert.equal(await pageEval("document.querySelector('#field').value"), '');
+        await pageEval(`${ancestor}.style.zoom='1'`);
+        console.log('E2E79 ancestor zoom rejected:', ancestor, zoom, 'no grant, field empty');
+      }
+    }
+    // Pre-existing CSS zoom cannot become a trusted baseline either. The normal
+    // sidebar fallback remains available and no in-page grant is produced.
+    await pageEval("document.body.style.zoom='2'");
+    const zoomed = await action('fill', { ref: await ref(), text: 'must-not-fill-existing-zoom' });
+    assert.ok(zoomed.results.some((r) => r.error?.code === 'SENSITIVE_INPUT'));
+    assert.ok(!zoomed.results.some((r) => /^allowed-/.test(r.status || '')));
+    assert.equal(await cardShown(), false);
+    assert.equal(await pageEval("document.querySelector('#field').value"), '');
+    assert.equal((await panelState()).siteAccessSuggestion?.sensitive, true);
+    await pageEval("document.body.style.zoom='1'");
+    console.log('E2E79 pre-existing CSS zoom: refused, no card/grant, sidebar fallback');
     await finishLoop(request, 'Card checks done');
   });
   await check('owner allows credential entry for a cross-origin login frame (#68)', async () => {

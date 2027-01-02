@@ -15,6 +15,10 @@
   blocked by default. Known limits: no card when the task's tab is not the one
   in front (the Agent is told to ask the owner to open it); if the card cannot
   render, the field stays refused and the sidebar prompt remains.
+  The card isolates text direction and writing mode from the page. Changing its
+  position or button geometry while it waits cancels the request without a grant
+  (including a window resize that moves it). Pages using CSS ancestor zoom use
+  the sidebar fallback; ordinary browser zoom is unaffected.
 
 ## [0.20.4] - 2026-12-18
 

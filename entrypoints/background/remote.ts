@@ -1096,7 +1096,12 @@ export function startRemoteBackground() {
               // In-page confirmation card (#79), fixed in the page's corner and bound to
               // this exact element. If it cannot render, the refusal above stays the
               // answer (fail-closed) and the sidebar prompt remains the fallback.
-              if (confirm && page && confirm.target.tabId === bound.id && page.tabId !== bound.id) {
+              const [foregroundTab] = confirm
+                ? await chrome.tabs
+                    .query({ active: true, windowId: bound.windowId })
+                    .catch(() => [])
+                : [];
+              if (confirm && confirm.target.tabId === bound.id && foregroundTab?.id !== bound.id) {
                 // The task's tab is not the one the owner is looking at (another tab
                 // in front, or a background tab the Agent opened): a card there would
                 // go unseen. Tell the Agent to ask the owner to open it.

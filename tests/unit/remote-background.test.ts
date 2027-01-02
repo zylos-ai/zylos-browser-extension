@@ -2429,52 +2429,58 @@ describe('decision transport background', () => {
     await endsWith(card, 'allowed-site');
   });
 
-  it('a refusal in a tab the owner is not looking at tells the Agent to ask for it', async () => {
-    const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
-    const ws = await bootConnected();
-    (chrome as any).scripting = { executeScript };
-    const request = await selectPage(ws);
-    const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
-    executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
-    // The owner is looking at another tab of the same window.
-    vi.mocked(
-      chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
-    ).mockResolvedValue([{ id: 9, windowId: 1, url: 'https://news.example/' } as chrome.tabs.Tab]);
-    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
-      documentId: 'doc-9',
-      url: 'https://news.example/',
-    } as any);
-    executor.execute.mockImplementationOnce(async () => {
-      const error = Object.assign(new Error('OTP fields are handled by the user'), {
-        code: 'SENSITIVE_INPUT',
-      });
-      Object.defineProperty(error, 'targetField', { value: true });
-      Object.defineProperty(error, 'confirm', {
-        value: {
-          target: {
-            tabId: 7,
-            pageUrl: tab.url,
-            frameUrl: tab.url,
-            backendNodeId: 5,
-            kind: 'otp',
+  it.each(['https://news.example/', 'about:blank', 'chrome://newtab/', 'chrome://version/'])(
+    'a refusal with %s in front tells the Agent to open the task tab',
+    async (activeUrl) => {
+      const executeScript = vi.fn(async (_: unknown) => [{ result: true }]);
+      const ws = await bootConnected();
+      (chrome as any).scripting = { executeScript };
+      const request = await selectPage(ws);
+      const tab = { id: 7, windowId: 1, url: 'https://example.com/login' } as chrome.tabs.Tab;
+      executor.currentGrant.mockReturnValue({ ...tab, title: 'Login' } as any);
+      // The owner is looking at another tab of the same window.
+      vi.mocked(
+        chrome.tabs.query as (info: chrome.tabs.QueryInfo) => Promise<chrome.tabs.Tab[]>,
+      ).mockResolvedValue([{ id: 9, windowId: 1, url: activeUrl } as chrome.tabs.Tab]);
+      vi.mocked(chrome.webNavigation.getFrame).mockResolvedValue({
+        documentId: 'doc-9',
+        url: activeUrl,
+      } as any);
+      executor.execute.mockImplementationOnce(async () => {
+        const error = Object.assign(new Error('OTP fields are handled by the user'), {
+          code: 'SENSITIVE_INPUT',
+        });
+        Object.defineProperty(error, 'targetField', { value: true });
+        Object.defineProperty(error, 'confirm', {
+          value: {
+            target: {
+              tabId: 7,
+              pageUrl: tab.url,
+              frameUrl: tab.url,
+              backendNodeId: 5,
+              kind: 'otp',
+            },
+            label: 'Code',
           },
-          label: 'Code',
-        },
+        });
+        throw error;
       });
-      throw error;
-    });
-    await respond(ws, request, {
-      kind: 'actions',
-      actions: [{ method: 'fill', params: { ref: 'e1', text: '123456' } }],
-    });
-    await flush();
-    await flush();
-    const results = (ws.last('agent-request') as any).execution.results as any[];
-    expect(results.filter((r) => r.method === 'owner-permission')).toMatchObject([
-      { permission: 'inline-confirm', status: 'tab-not-visible', origin: 'https://example.com' },
-    ]);
-    expect(executeScript).not.toHaveBeenCalled();
-  });
+      await respond(ws, request, {
+        kind: 'actions',
+        actions: [{ method: 'fill', params: { ref: 'e1', text: '123456' } }],
+      });
+      await flush();
+      await flush();
+      const results = (ws.last('agent-request') as any).execution.results as any[];
+      expect(results.filter((r) => r.method === 'owner-permission')).toMatchObject([
+        { permission: 'inline-confirm', status: 'tab-not-visible', origin: 'https://example.com' },
+      ]);
+      expect(executeScript).not.toHaveBeenCalled();
+      expect((await state()).siteAccessSuggestion).toBeUndefined();
+      const { sensitiveAuth } = await import('../../utils/sensitive-auth');
+      expect(sensitiveAuth.hasPending(7)).toBe(false);
+    },
+  );
 
   it('an answer on the card also ends the sidebar prompt, with one note', async () => {
     const { answer, notes } = await cardRefusal();
